@@ -1,5 +1,5 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.3.8-fontlab9-ui
+# Version: 0.3.9-fontlab9-ui
 # SPDX-License-Identifier: MIT
 """VideoVar for FontLab 9.
 
@@ -24,7 +24,7 @@ import traceback
 from typing import Any, Callable
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.3.8-fontlab9-ui"
+APP_VERSION = "0.3.9-fontlab9-ui"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 2
@@ -704,6 +704,13 @@ class PreviewWidget:
             except Exception:
                 return None
         return result
+
+    def _preview_plain_contours(self, glyph_layer: Any) -> list[Any]:
+        """Return the layer's ordinary contours as a non-destructive fallback."""
+        try:
+            return list(glyph_layer.getContours())
+        except Exception:
+            return []
 
     def _preview_glyph_path(self, glyph: Any, glyph_layer: Any,
                             package: Any, location: Any) -> Any:
