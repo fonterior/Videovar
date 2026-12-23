@@ -1,5 +1,5 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.3.12-fontlab9-ui
+# Version: 0.3.15-fontlab9-ui
 # SPDX-License-Identifier: MIT
 """VideoVar for FontLab 9.
 
@@ -18,12 +18,14 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
+import struct
 import sys
 import traceback
 from typing import Any, Callable
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.3.12-fontlab9-ui"
+APP_VERSION = "0.3.15-fontlab9-ui"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 2
@@ -815,6 +817,75 @@ class PreviewWidget:
         p.end()
 
 
+class AviWriter:
+    """AVI with PNG, JPEG or uncompressed frames, no external encoder. Limit: 4 GB."""
+
+    def __init__(self, gui: Any, path: str, width: int, height: int, fps: int, frames: int, frame_path: str = "") -> None:
+        self.gui, self.width, self.height = gui, width, height
+        self.frame_size, self.index = width * height * 4, []
+        self.frame_path, self.tag = frame_path, b"00dc" if frame_path else b"00db"
+        handler, bits, compression = b"DIB ", 32, 0
+        if frame_path:  # the temporary file's extension selects the codec
+            handler = b"MPNG" if frame_path.endswith(".png") else b"MJPG"
+            bits, compression = 24, struct.unpack("<I", handler)[0]
+
+        def chunk(tag: bytes, data: bytes) -> bytes:
+            return tag + struct.pack("<I", len(data)) + data
+
+        avih = struct.pack("<14I", round(1000000 / fps), min(self.frame_size * fps, 0xFFFFFFFF), 0, 0x10,
+                           frames, 0, 1, self.frame_size, width, height, 0, 0, 0, 0)
+        strh = struct.pack("<4s4sIHH8I4h", b"vids", handler, 0, 0, 0, 0, 1, fps, 0, frames,
+                           self.frame_size, 0xFFFFFFFF, 0, 0, 0, width, height)
+        strf = struct.pack("<IiiHHIIiiII", 40, width, height, 1, bits, compression, self.frame_size, 0, 0, 0, 0)
+        strl = chunk(b"LIST", b"strl" + chunk(b"strh", strh) + chunk(b"strf", strf))
+        self.file = open(path, "wb")
+        self.file.write(b"RIFF\0\0\0\0AVI " + chunk(b"LIST", b"hdrl" + chunk(b"avih", avih) + strl))
+        self.file.write(b"LIST\0\0\0\0")
+        self.movi = self.file.tell()
+        self.file.write(b"movi")
+
+    def _raw(self, image: Any) -> bytes:
+        frame = image.convertToFormat(self.gui.QImage.Format_RGB32)
+        stride, row = frame.bytesPerLine(), self.width * 4
+        pixels = memoryview(frame.constBits())
+        if pixels.nbytes < stride * self.height:
+            raise ValueError("Неполный буфер кадра")
+        # AVI rows go bottom-up
+        return b"".join(pixels[y * stride:y * stride + row] for y in range(self.height - 1, -1, -1))
+
+    def _encoded(self, image: Any) -> bytes:
+        # Going through a temporary file avoids PythonQt byte array conversion.
+        png = self.frame_path.endswith(".png")
+        frame = image.convertToFormat(self.gui.QImage.Format_RGB32)
+        if not frame.save(self.frame_path, "PNG" if png else "JPG", -1 if png else 100):
+            raise RuntimeError("Qt не смог сохранить кадр. Выберите запись без сжатия.")
+        with open(self.frame_path, "rb") as source:
+            return source.read()
+
+    def write_frame(self, image: Any) -> None:
+        data = self._encoded(image) if self.frame_path else self._raw(image)
+        position = self.file.tell()
+        if position + len(data) + 16 * (len(self.index) + 1) + 32 > 0xFFFFFFFF:
+            raise ValueError("Достигнут предел AVI в 4 ГБ. Уменьшите кадр, FPS или длительность.")
+        self.index.append((position - self.movi, len(data)))
+        self.file.write(self.tag + struct.pack("<I", len(data)))
+        self.file.write(data)
+        if len(data) & 1:
+            self.file.write(b"\0")
+
+    def finish(self) -> None:
+        end = self.file.tell()
+        index = b"".join(struct.pack("<4sIII", self.tag, 0x10, offset, size) for offset, size in self.index)
+        self.file.write(b"idx1" + struct.pack("<I", len(index)) + index)
+        size = self.file.tell()
+        self.file.seek(4); self.file.write(struct.pack("<I", size - 8))
+        self.file.seek(self.movi - 4); self.file.write(struct.pack("<I", end - self.movi))
+        self.close()
+
+    def close(self) -> None:
+        self.file.close()
+
+
 class VideoVarWindow:
     def __init__(self, font: Any, core: Any, gui: Any) -> None:
         self.core, self.gui = core, gui
@@ -890,7 +961,7 @@ class VideoVarWindow:
         left_layout.setSpacing(8)
         toolbar = self.gui.QHBoxLayout()
         self.play_button = self.gui.QPushButton("Воспроизвести")
-        self.record_button = self.gui.QPushButton("Запись видео (WebM)")
+        self.record_button = self.gui.QPushButton("Запись видео (AVI)")
         toolbar.addWidget(self.play_button); toolbar.addWidget(self.record_button)
         toolbar.addStretch(1)
         self.time_label = self._label("0.00 с")
@@ -985,7 +1056,9 @@ class VideoVarWindow:
         row = self.gui.QGridLayout()
         self.width_spin = self._spin(800, 100, 4000); self.height_spin = self._spin(600, 100, 4000)
         self.fps_spin = self._spin(30, 1, 90); self.duration_spin = self._spin(5, 1, 7200)
-        for r, (label, widget) in enumerate((("Ширина кадра", self.width_spin), ("Высота кадра", self.height_spin), ("Кадров в секунду", self.fps_spin), ("Длительность (сек.)", self.duration_spin))):
+        self.codec_combo = self.gui.QComboBox()
+        self.codec_combo.addItems(["PNG, без потерь", "JPEG, с потерями", "Без сжатия"])
+        for r, (label, widget) in enumerate((("Ширина кадра", self.width_spin), ("Высота кадра", self.height_spin), ("Кадров в секунду", self.fps_spin), ("Длительность (сек.)", self.duration_spin), ("Сжатие видео", self.codec_combo))):
             row.addWidget(self._label(label), r // 2, (r % 2) * 2)
             row.addWidget(widget, r // 2, (r % 2) * 2 + 1)
         settings_layout.addLayout(row)
@@ -1302,51 +1375,46 @@ class VideoVarWindow:
         painter.end()
         return image
 
-    def _image_bytes(self, image: Any) -> bytes:
-        rgb = image.convertToFormat(self.gui.QImage.Format_RGB888)
-        bits = rgb.bits()
-        stride = int(rgb.bytesPerLine())
-        height = int(_read(rgb, "height", 0))
-        width = int(_read(rgb, "width", 0))
-        size = stride * height
-        try: raw = bits.asstring(size)
-        except Exception: raw = bytes(bits[:size])
-        row_bytes = width * 3
-        if stride == row_bytes:
-            return raw
-        return b"".join(raw[y * stride:y * stride + row_bytes] for y in range(height))
-
     def export_video(self) -> None:
-        try:
-            import imageio_ffmpeg
-        except Exception as e:
-            self._error("Не найден видеокодер", RuntimeError("Установите imageio-ffmpeg в Python 3.11 FontLab. " + str(e))); return
-        path = self.gui.QFileDialog.getSaveFileName(self.window, "Записать видео", "VideoVar.webm", "WebM video (*.webm)")
+        path = self.gui.QFileDialog.getSaveFileName(self.window, "Записать видео", "VideoVar.avi", "AVI video (*.avi)")
         if isinstance(path, (tuple, list)): path = path[0] if path else ""
         if not path: return
-        if not str(path).lower().endswith(".webm"): path = str(path) + ".webm"
+        path = str(path)
+        if not path.lower().endswith(".avi"): path += ".avi"
         self._stop(); self.save_active_layer()
-        fps = int(_read(self.fps_spin, "value", 30)); duration = float(_read(self.duration_spin, "value", 5.0)); frames = max(1, round(fps * duration))
-        self.recording_width = int(_read(self.width_spin, "value", 800)); self.recording_height = int(_read(self.height_spin, "value", 600)); self.duration = duration
-        writer = None
-        self.record_button.setEnabled(False); self.progress.setVisible(True); self.progress.setRange(0, frames); self.progress.setValue(0)
+        fps = int(_read(self.fps_spin, "value", 30)); duration = float(_read(self.duration_spin, "value", 5.0))
+        frames = max(1, round(fps * duration))
+        width = int(_read(self.width_spin, "value", 800)); height = int(_read(self.height_spin, "value", 600))
+        self.recording_width, self.recording_height, self.duration = width, height, duration
+        ext = (".png", ".jpg", "")[int(_read(self.codec_combo, "currentIndex", 0))]
+        # Compressed size is not known in advance; the writer checks the 4 GB limit.
+        total = 0 if ext else frames * (width * height * 4 + 24) + 4096
+        part, writer, progress, time_before = path + ".part", None, None, self.current_time
         try:
-            writer = imageio_ffmpeg.write_frames(str(path), (self.recording_width, self.recording_height), fps=fps, codec="libvpx-vp9", pix_fmt_in="rgb24", pix_fmt_out="yuv420p", macro_block_size=1, ffmpeg_log_level="error", output_params=["-crf", "30", "-b:v", "0"])
-            writer.send(None)
+            if total > 0xFFFFFFFF:
+                raise ValueError("Получится %.1f ГБ, а AVI вмещает до 4 ГБ. Уменьшите кадр, FPS или длительность." % (total / 1024 ** 3))
+            if total > shutil.disk_usage(os.path.dirname(os.path.abspath(path))).free:
+                raise OSError("Не хватает места на диске: нужно %d МБ." % (total // 1024 ** 2))
+            progress = self.gui.QProgressDialog("Запись видео" if ext else "Запись видео, около %d МБ" % (total // 1024 ** 2), "Отмена", 0, frames, self.window)
+            progress.setWindowModality(self.core.Qt.ApplicationModal); progress.setMinimumDuration(0); progress.show()
+            writer = AviWriter(self.gui, part, width, height, fps, frames, part + ext if ext else "")
             for i in range(frames):
-                t = duration * i / max(1, frames - 1)
-                frame = self._render_to_image(t)
-                writer.send(self._image_bytes(frame)); self.progress.setValue(i + 1)
                 self.gui.QApplication.processEvents()
-            writer.close(); writer = None
-            if not os.path.exists(str(path)) or os.path.getsize(str(path)) <= 0: raise RuntimeError("FFmpeg не создал видеофайл.")
-            self.status_label.setText("Видео записано: " + str(path))
+                if _read(progress, "wasCanceled", False):
+                    self.status_label.setText("Запись отменена")
+                    return
+                writer.write_frame(self._render_to_image(duration * i / max(1, frames - 1)))
+                progress.setValue(i + 1)
+            writer.finish(); writer = None
+            os.replace(part, path)
+            self.status_label.setText("Видео записано: " + path)
         except Exception as e: self._error("Ошибка записи видео", e)
         finally:
-            if writer is not None:
-                try: writer.close()
-                except Exception: pass
-            self.record_button.setEnabled(True); self.progress.setVisible(False); self.update_preview()
+            if writer is not None: writer.close()
+            for leftover in (part, part + ".png", part + ".jpg"):
+                if os.path.exists(leftover): os.remove(leftover)
+            if progress is not None: progress.close()
+            self.current_time = time_before; self.update_preview()
 
     def toggle_theme(self) -> None:
         self.dark = not self.dark; self.colors = dict(DARK if self.dark else LIGHT); self._update_theme()
