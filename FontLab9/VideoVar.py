@@ -1,5 +1,5 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.3.5-fontlab9-ui
+# Version: 0.3.6-fontlab9-ui
 # SPDX-License-Identifier: MIT
 """VideoVar for FontLab 9.
 
@@ -24,7 +24,7 @@ import traceback
 from typing import Any, Callable
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.3.5-fontlab9-ui"
+APP_VERSION = "0.3.6-fontlab9-ui"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 2
@@ -544,14 +544,15 @@ class PreviewWidget:
         self.owner.save_active_layer()
 
     def _preview_contours(self, glyph_layer: Any) -> list[Any]:
-        """Return glyph contours with FontLab composites resolved on a private copy.
+        """Return the complete glyph outline, including resolved components.
 
-        A component's source contours live in the source glyph coordinate system.
-        Reading flLayer.getContours() directly can therefore lose the component
-        placement (notably the breve in Cyrillic й). FontLab's native
-        flShape.decomposite() applies the component transform and anchor
-        attachment. Run it only on a cloned interpolated layer so neither the
-        source font nor its component references are modified.
+        Work on a private clone of the interpolated layer. FontLab stores
+        composite parts as component references; reading their source contours
+        individually can lose the final placement in the parent glyph.
+        compoundMakeSelectedToShapes() is the native layer-level operation that
+        resolves selected composites into ordinary shapes, preserving the
+        component transforms as FontLab renders them. No anchor positions or
+        sidebearing-based offsets are calculated by VideoVar itself.
         """
         render_layer = None
         try:
@@ -560,26 +561,32 @@ class PreviewWidget:
             render_layer = None
 
         if render_layer is None:
-            # A clone is required before a destructive native decomposition.
-            # Do not decompose the original glyph layer as a fallback.
+            # Never run destructive composite conversion on the source layer.
             try:
                 return list(glyph_layer.getContours())
             except Exception:
                 return []
 
         try:
-            shapes = list(_read(render_layer, "shapes", []) or [])
-            for shape in shapes:
-                is_component = bool(_read(shape, "isComponent", False))
-                is_composite = bool(_read(shape, "isComposite", False))
-                if is_component or is_composite:
-                    decompose = getattr(shape, "decomposite", None)
-                    if callable(decompose):
-                        decompose()
+            select_all = getattr(render_layer, "setAllShapesSelected", None)
+            make_shapes = getattr(render_layer, "compoundMakeSelectedToShapes", None)
+
+            if callable(select_all) and callable(make_shapes):
+                # Select components and nested composite shapes on the clone,
+                # then let FontLab resolve their complete placement.
+                select_all(True)
+                try:
+                    make_shapes(False)
+                finally:
+                    try:
+                        select_all(False)
+                    except Exception:
+                        pass
+
             return list(render_layer.getContours())
         except Exception:
-            # Keep the preview usable if a particular parametric element cannot
-            # be decomposed; the original interpolated object remains untouched.
+            # Preserve a usable preview if a particular layer cannot be
+            # converted. The original interpolated layer remains untouched.
             try:
                 return list(glyph_layer.getContours())
             except Exception:
