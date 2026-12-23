@@ -26,7 +26,7 @@ from typing import Any
 
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.1.0-preview"
+APP_VERSION = "0.2.0-preview"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 1
@@ -66,9 +66,11 @@ def _font_axes(font: Any) -> list[dict[str, Any]]:
         if maximum < minimum:
             minimum, maximum = maximum, minimum
         default = min(max(default, minimum), maximum)
+        short_name = str(_read(axis, "shortName", tag) or tag).strip()
         result.append(
             {
                 "tag": tag,
+                "short": short_name,
                 "name": name,
                 "min": minimum,
                 "default": default,
@@ -123,6 +125,84 @@ def interpolate_keyframes(
         b = _as_float(right_values.get(tag), default)
         output[tag] = a + (b - a) * factor
     return output
+
+
+def _node_is_on_curve(node: Any) -> bool:
+    """Use FontLab's explicit node predicate; fall back to its node type label."""
+    predicate = _read(node, "isOn", None)
+    if predicate is not None:
+        return bool(predicate)
+    node_type = str(_read(node, "type", "")).strip().lower()
+    return node_type in ("on", "curve", "1", "flnode::nodetype::on")
+
+
+def _node_xy(node: Any) -> tuple[float, float]:
+    return (_as_float(_read(node, "x", 0.0)), _as_float(_read(node, "y", 0.0)))
+
+
+def _contour_to_qpath(gui: Any, contour: Any) -> Any:
+    """Convert FontLab on/off-curve nodes to a Qt path."""
+    path = gui.QPainterPath()
+    nodes = list(_read(contour, "nodes", []) or [])
+    if len(nodes) < 2:
+        return path
+
+    on_indices = [index for index, node in enumerate(nodes) if _node_is_on_curve(node)]
+    if not on_indices:
+        return path
+
+    closed = bool(_read(contour, "closed", False))
+    first_xy = _node_xy(nodes[on_indices[0]])
+    path.moveTo(first_xy[0], first_xy[1])
+
+    segment_count = len(on_indices) if closed else max(0, len(on_indices) - 1)
+    for segment_index in range(segment_count):
+        start_index = on_indices[segment_index]
+        end_index = on_indices[(segment_index + 1) % len(on_indices)]
+        handles = []
+        cursor = (start_index + 1) % len(nodes)
+        while cursor != end_index:
+            if not _node_is_on_curve(nodes[cursor]):
+                handles.append(_node_xy(nodes[cursor]))
+            cursor = (cursor + 1) % len(nodes)
+            if not closed and cursor == 0:
+                break
+
+        end_xy = _node_xy(nodes[end_index])
+        if not handles:
+            path.lineTo(end_xy[0], end_xy[1])
+        elif len(handles) == 1:
+            control = handles[0]
+            path.quadTo(control[0], control[1], end_xy[0], end_xy[1])
+        elif len(handles) == 2:
+            c1, c2 = handles
+            path.cubicTo(c1[0], c1[1], c2[0], c2[1], end_xy[0], end_xy[1])
+        else:
+            # Consecutive TrueType off-curves imply on-curve midpoints.
+            for handle_index in range(len(handles) - 1):
+                control = handles[handle_index]
+                following = handles[handle_index + 1]
+                implied = ((control[0] + following[0]) / 2.0,
+                           (control[1] + following[1]) / 2.0)
+                path.quadTo(control[0], control[1], implied[0], implied[1])
+            last_control = handles[-1]
+            path.quadTo(last_control[0], last_control[1], end_xy[0], end_xy[1])
+
+    if closed:
+        path.closeSubpath()
+    return path
+
+
+def _layer_outline_path(gui: Any, layer: Any) -> Any:
+    """Combine layer contours with non-zero winding fill, preserving counters."""
+    combined = gui.QPainterPath()
+    winding = getattr(gui.QPainterPath, "WindingFill", None)
+    if winding is not None:
+        combined.setFillRule(winding)
+    contours = _read(layer, "getContours", [])
+    for contour in list(contours or []):
+        combined.addPath(_contour_to_qpath(gui, contour))
+    return combined
 
 
 def _safe_file_dialog_path(result: Any) -> str:
@@ -191,8 +271,13 @@ class VideoVarWindow:
         self.core = qt_core
         self.gui = qt_gui
         self.font = font
+        try:
+            import fontlab as fl
+            self.package = fl.flPackage(font)
+        except Exception:
+            self.package = font
         self.font_name = str(_read(font, "fontName", "Current Font") or "Current Font")
-        self.axes = _font_axes(font)
+        self.axes = _font_axes(self.package)
         self.defaults = {axis["tag"]: axis["default"] for axis in self.axes}
         self.keyframes: list[dict[str, Any]] = []
         self.axis_boxes: dict[str, Any] = {}
@@ -245,6 +330,7 @@ class VideoVarWindow:
         self.fps_spin = self._int_spin(1, 120, 30)
         self.width_spin = self._int_spin(64, 8192, 800)
         self.height_spin = self._int_spin(64, 8192, 600)
+        self.font_size_spin = self._int_spin(12, 1000, 160)
         self.time_spin = self._double_spin(0.0, 600.0, 0.0, 3)
         settings_layout.addWidget(qt_gui.QLabel("Duration (s)"), 0, 0)
         settings_layout.addWidget(self.duration_spin, 0, 1)
@@ -256,6 +342,8 @@ class VideoVarWindow:
         settings_layout.addWidget(self.height_spin, 1, 3)
         settings_layout.addWidget(qt_gui.QLabel("Time (s)"), 2, 0)
         settings_layout.addWidget(self.time_spin, 2, 1)
+        settings_layout.addWidget(qt_gui.QLabel("Text size"), 2, 2)
+        settings_layout.addWidget(self.font_size_spin, 2, 3)
         root.addWidget(settings_group)
 
         key_group = qt_gui.QGroupBox("Keyframes")
@@ -272,8 +360,13 @@ class VideoVarWindow:
         key_layout.addLayout(key_buttons)
         root.addWidget(key_group)
 
-        preview_group = qt_gui.QGroupBox("Interpolated values")
+        preview_group = qt_gui.QGroupBox("Live variable-font preview")
         preview_layout = qt_gui.QVBoxLayout(preview_group)
+        self.preview_canvas = qt_gui.QLabel("Preparing font preview…")
+        self.preview_canvas.setMinimumSize(640, 280)
+        self.preview_canvas.setAlignment(qt_core.Qt.AlignCenter)
+        self.preview_canvas.setWordWrap(True)
+        preview_layout.addWidget(self.preview_canvas)
         self.preview_label = qt_gui.QLabel("")
         self.preview_label.setWordWrap(True)
         preview_layout.addWidget(self.preview_label)
@@ -315,6 +408,8 @@ class VideoVarWindow:
 
         self.duration_spin.valueChanged.connect(self._duration_changed)
         self.time_spin.valueChanged.connect(self._time_changed)
+        self.font_size_spin.valueChanged.connect(lambda *args: self._update_interpolated_preview())
+        self.text_edit.textChanged.connect(lambda *args: self._update_interpolated_preview())
         self.add_key_button.clicked.connect(lambda *args: self.add_keyframe())
         self.delete_key_button.clicked.connect(lambda *args: self.delete_selected_keyframe())
         self.key_list.itemDoubleClicked.connect(lambda item: self._select_keyframe(item))
@@ -403,6 +498,127 @@ class VideoVarWindow:
         parts = [f"t = {time_value:.3f} s"]
         parts.extend(f"{tag} = {value:.3f}" for tag, value in values.items())
         self.preview_label.setText("\n".join(parts) if parts else "No variable axes detected.")
+        try:
+            message = self._render_text_preview(values)
+            if message:
+                self.status_label.setText(message)
+        except Exception as error:
+            self.preview_canvas.setPixmap(self.gui.QPixmap())
+            self.preview_canvas.setText("Text preview unavailable:\n" + str(error))
+            self.status_label.setText("Text preview unavailable: " + str(error))
+
+    def _glyph_for_codepoint(self, codepoint: int) -> Any:
+        finder = getattr(self.package, "findUnicode", None)
+        if not callable(finder):
+            raise RuntimeError("The current FontLab font does not expose findUnicode().")
+        glyph = finder(codepoint)
+        if glyph is None and codepoint != 0:
+            glyph = finder(0)
+        return glyph
+
+    def _interpolated_glyph_layer(self, glyph: Any, location: Any) -> Any:
+        interpolate = getattr(glyph, "interpolateInstance", None)
+        if callable(interpolate):
+            return interpolate(location, False)
+        active_layer = _read(glyph, "activeLayer", None)
+        if active_layer is not None:
+            return active_layer
+        layers = list(_read(glyph, "layers", []) or [])
+        return layers[0] if layers else None
+
+    def _render_text_preview(self, axis_values: dict[str, float]) -> str:
+        """Render a simple Unicode text run from FontLab-interpolated outlines.
+
+        Character-to-glyph mapping is supported here. Full OpenType shaping,
+        ligatures, mark positioning and script-specific layout are later stages.
+        """
+        import fontlab as fl
+
+        location_values = {}
+        for axis in self.axes:
+            short_name = axis.get("short") or axis["tag"]
+            location_values[short_name] = _as_float(
+                axis_values.get(axis["tag"], axis["default"]), axis["default"]
+            )
+        location = fl.flLocation(location_values)
+
+        width, height = 640, 280
+        image = self.gui.QImage(width, height, self.gui.QImage.Format_ARGB32)
+        image.fill(self.gui.QColor("#FFFFFF"))
+
+        painter = self.gui.QPainter(image)
+        missing_count = 0
+        try:
+            painter.setRenderHint(self.gui.QPainter.Antialiasing, True)
+            painter.setPen(self.core.Qt.NoPen)
+            painter.setBrush(self.gui.QColor("#151515"))
+
+            upm = max(1.0, _as_float(_read(self.package, "upm", 1000), 1000.0))
+            source_text = str(self.text_edit.toPlainText() or "")
+            lines = source_text.split("\n") or [""]
+            glyph_cache = {}
+            rendered_lines = []
+
+            for line in lines:
+                items = []
+                cursor_x = 0.0
+                for character in line:
+                    if character == "\t":
+                        cursor_x += upm * 2.0
+                        continue
+                    codepoint = ord(character)
+                    if codepoint not in glyph_cache:
+                        glyph = self._glyph_for_codepoint(codepoint)
+                        if glyph is None:
+                            glyph_cache[codepoint] = (None, upm * 0.5)
+                            missing_count += 1
+                        else:
+                            layer = self._interpolated_glyph_layer(glyph, location)
+                            if layer is None:
+                                glyph_cache[codepoint] = (None, upm * 0.5)
+                                missing_count += 1
+                            else:
+                                outline = _layer_outline_path(self.gui, layer)
+                                advance = _as_float(
+                                    _read(layer, "advanceWidth", _read(glyph, "advanceWidth", upm * 0.5)),
+                                    upm * 0.5,
+                                )
+                                glyph_cache[codepoint] = (outline, advance)
+                    outline, advance = glyph_cache[codepoint]
+                    items.append((outline, cursor_x))
+                    cursor_x += advance
+                rendered_lines.append((items, cursor_x))
+
+            max_line_width = max([item[1] for item in rendered_lines] or [upm])
+            line_height = upm * 1.2
+            block_height = upm + max(0, len(rendered_lines) - 1) * line_height
+            requested_size = _as_float(_read(self.font_size_spin, "value", 160), 160.0)
+            scale = min(
+                requested_size / upm,
+                (width - 56.0) / max(max_line_width, 1.0),
+                (height - 40.0) / max(block_height, 1.0),
+            )
+            scale = max(0.001, scale)
+            top = (height - block_height * scale) / 2.0
+
+            for row, (items, line_width) in enumerate(rendered_lines):
+                baseline_y = top + upm * scale + row * line_height * scale
+                start_x = (width - line_width * scale) / 2.0
+                for outline, glyph_x in items:
+                    if outline is None:
+                        continue
+                    painter.save()
+                    painter.translate(start_x + glyph_x * scale, baseline_y)
+                    painter.scale(scale, -scale)
+                    painter.drawPath(outline)
+                    painter.restore()
+        finally:
+            painter.end()
+
+        self.preview_canvas.setPixmap(self.gui.QPixmap.fromImage(image))
+        if missing_count:
+            return f"Preview rendered; {missing_count} missing glyph(s) were replaced by spacing."
+        return "Live preview uses FontLab-interpolated outlines. Basic character layout; OpenType shaping is not included yet."
 
     def add_keyframe(self) -> None:
         if not self.axes:
@@ -463,6 +679,7 @@ class VideoVarWindow:
             "fps": int(_as_float(_read(self.fps_spin, "value", 30))),
             "width": int(_as_float(_read(self.width_spin, "value", 800))),
             "height": int(_as_float(_read(self.height_spin, "value", 600))),
+            "font_size": int(_as_float(_read(self.font_size_spin, "value", 160))),
             "axes": self.axes,
             "keyframes": self.keyframes,
         }
@@ -519,6 +736,7 @@ class VideoVarWindow:
                 self.fps_spin.setValue(max(1, min(120, int(data.get("fps", 30)))))
                 self.width_spin.setValue(max(64, min(8192, int(data.get("width", 800)))))
                 self.height_spin.setValue(max(64, min(8192, int(data.get("height", 600)))))
+                self.font_size_spin.setValue(max(12, min(1000, int(data.get("font_size", 160)))))
                 for tag, box in self.axis_boxes.items():
                     if tag in self.defaults:
                         box.setValue(self.defaults[tag])
@@ -560,6 +778,11 @@ class VideoVarWindow:
             if not new_axes:
                 raise RuntimeError("The current font has no variable axes.")
             self.font = font
+            try:
+                self.package = fl.flPackage(font)
+            except Exception:
+                self.package = font
+            new_axes = _font_axes(self.package)
             self.font_name = str(_read(font, "fontName", "Current Font") or "Current Font")
             self.axes = new_axes
             self.defaults = {axis["tag"]: axis["default"] for axis in new_axes}
