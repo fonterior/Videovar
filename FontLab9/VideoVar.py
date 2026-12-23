@@ -1,5 +1,5 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.3.7-fontlab9-ui
+# Version: 0.3.8-fontlab9-ui
 # SPDX-License-Identifier: MIT
 """VideoVar for FontLab 9.
 
@@ -24,7 +24,7 @@ import traceback
 from typing import Any, Callable
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.3.7-fontlab9-ui"
+APP_VERSION = "0.3.8-fontlab9-ui"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 2
@@ -543,77 +543,187 @@ class PreviewWidget:
         self.dragging = False
         self.owner.save_active_layer()
 
-    def _preview_glyph_path(self, glyph: Any, location: Any) -> Any:
-        """Build a glyph-space path from FontLab's live composite info tree.
+    def _preview_layer_path(self, glyph_layer: Any, package: Any,
+                             location: Any, stack: tuple[Any, ...] = (),
+                             depth: int = 0) -> Any:
+        """Build one glyph-space path while keeping component references live.
 
-        flGlyphInfo resolves the glyph at the requested variation location.
-        Each flContourInfo points to its owning flShapeInfo, whose
-        compositesTransform() contains the accumulated placement of nested
-        component references. Applying that transform to the source contour
-        path produces the visible glyph geometry without decomposing or
-        rewriting any component in any master.
+        The layer is already interpolated at the requested variation location.
+        For each component, resolve its source glyph and read the component's
+        own transform matrix from the interpolated flShape/GlyphComponent.
+        This preserves per-master XY movement: no offsets are inferred from
+        sidebearings and no component is decomposed or modified.
         """
-        if glyph is None:
-            return None
+        path = self.owner.gui.QPainterPath()
+        if glyph_layer is None or depth > 20:
+            return path
+
         try:
-            import fontlab as fl
-            glyph_info = fl.flGlyphInfo(glyph, self.owner.core.QTransform())
-            set_location = getattr(glyph_info, "setLocation", None)
-            if not callable(set_location) or not set_location(location):
-                return None
+            shapes = list(_read(glyph_layer, "shapes", []) or [])
+        except Exception:
+            shapes = []
 
-            query = getattr(glyph_info, "getNearbyContours", None)
-            if not callable(query):
-                return None
-            contour_infos = list(query(
-                self.owner.core.QPointF(0.0, 0.0), 1.0e9, ""
-            ) or [])
-            if not contour_infos:
-                return None
+        for shape in shapes:
+            sub_path = self._preview_shape_path(
+                shape, package, location, stack, depth
+            )
+            if sub_path is not None and not sub_path.isEmpty():
+                path.addPath(sub_path)
 
-            result = self.owner.gui.QPainterPath()
-            try:
-                result.setFillRule(self.owner.core.Qt.WindingFill)
-            except Exception:
-                pass
+        return path
 
-            for contour_info in contour_infos:
-                contour = _read(contour_info, "contour", None)
-                shape_info = _read(contour_info, "shapeInfo", None)
-                if contour is None:
-                    continue
+    def _preview_shape_path(self, shape: Any, package: Any, location: Any,
+                            stack: tuple[Any, ...], depth: int) -> Any:
+        """Resolve one simple shape, group, or component without editing it."""
+        if shape is None or depth > 20:
+            return None
+
+        shape_data = _read(shape, "shapeData", None)
+        component = _read(shape, "component", None)
+
+        component_name = str(
+            _read(shape_data, "componentGlyph", "") or ""
+        ).strip()
+        is_component = (
+            bool(_read(shape, "isComponent", False))
+            or bool(_read(shape_data, "isComponent", False))
+            or bool(component_name)
+            or component is not None
+        )
+
+        if is_component:
+            # Resolve the source glyph through FontLab's package relationship.
+            # This avoids guessing glyph names/IDs and follows the exact source
+            # referenced by this component instance.
+            source_glyph = None
+            find_root = getattr(package, "findShapeRoot", None)
+            if callable(find_root) and shape_data is not None:
                 try:
-                    contour_path = contour.path()
+                    source_glyph = find_root(shape_data)
                 except Exception:
-                    continue
+                    source_glyph = None
 
-                # This is the accumulated component transform only. The root
-                # flGlyphInfo transform is identity, so the result stays in
-                # font units and can be laid out by VideoVar normally.
-                composite_transform = None
-                if shape_info is not None:
-                    composite_transform = _read(
-                        shape_info, "compositesTransform", None
+            if source_glyph is None:
+                return None
+
+            source_id = _read(
+                source_glyph, "fgGlyphId",
+                _read(source_glyph, "glyphName", _read(source_glyph, "name", ""))
+            )
+            try:
+                source_key = int(source_id)
+            except Exception:
+                source_key = str(source_id or "")
+            if source_key in stack:
+                return None
+
+            # A non-empty componentLayer explicitly pins the source layer.
+            # Otherwise interpolate the source glyph at the same live location
+            # as the host glyph, so source outlines also follow the axes.
+            source_layer_name = str(
+                _read(shape_data, "componentLayer", "") or ""
+            ).strip()
+            source_layer = None
+            if source_layer_name:
+                try:
+                    source_layer = source_glyph.findLayer(source_layer_name)
+                except Exception:
+                    source_layer = None
+
+            if source_layer is None:
+                try:
+                    source_layer = source_glyph.interpolateInstance(
+                        location, False
                     )
-                if composite_transform is not None:
-                    try:
-                        contour_path = contour_path.transformed(
-                            composite_transform
-                        )
-                    except Exception:
-                        continue
-                result.addPath(contour_path)
+                except Exception:
+                    source_layer = None
 
-            return None if result.isEmpty() else result
+            if source_layer is None:
+                return None
+
+            source_path = self._preview_layer_path(
+                source_layer, package, location,
+                stack + (source_key,), depth + 1
+            )
+            if source_path is None or source_path.isEmpty():
+                return None
+
+            # The component occurrence owns the XY offset. Prefer the explicit
+            # GlyphComponent.transform used by FontLab's Component controls;
+            # older builds expose the same occurrence matrix as flShape.transform.
+            component_transform = _read(component, "transform", None)
+            if component_transform is None:
+                component_transform = _read(shape, "transform", None)
+            if component_transform is not None:
+                try:
+                    source_path = source_path.transformed(component_transform)
+                except Exception:
+                    return None
+            return source_path
+
+        is_composite = (
+            bool(_read(shape, "isComposite", False))
+            or bool(_read(shape_data, "isComposite", False))
+        )
+        if is_composite:
+            result = self.owner.gui.QPainterPath()
+            children = _read(shape, "includesList", None)
+            if children is None:
+                children = _read(shape_data, "includesList", [])
+            for child in list(children or []):
+                child_path = self._preview_shape_path(
+                    child, package, location, stack, depth + 1
+                )
+                if child_path is not None and not child_path.isEmpty():
+                    result.addPath(child_path)
+
+            group_transform = _read(shape, "transform", None)
+            if group_transform is not None and not result.isEmpty():
+                try:
+                    result = result.transformed(group_transform)
+                except Exception:
+                    return None
+            return result
+
+        # Plain contours belong to this shape. Apply its element transform,
+        # which is separate from the contour's stored local coordinates.
+        result = self.owner.gui.QPainterPath()
+        contours = _read(shape, "getContours", None)
+        if contours is None:
+            contours = _read(shape, "contours", [])
+        for contour in list(contours or []):
+            try:
+                result.addPath(contour.path())
+            except Exception:
+                continue
+
+        element_transform = _read(shape, "transform", None)
+        if element_transform is not None and not result.isEmpty():
+            try:
+                result = result.transformed(element_transform)
+            except Exception:
+                return None
+        return result
+
+    def _preview_glyph_path(self, glyph: Any, glyph_layer: Any,
+                            package: Any, location: Any) -> Any:
+        """Return the current-location outline with live component XY offsets."""
+        if glyph is None or glyph_layer is None:
+            return None
+        glyph_id = _read(
+            glyph, "fgGlyphId", _read(glyph, "glyphName", _read(glyph, "name", ""))
+        )
+        try:
+            root_key = int(glyph_id)
+        except Exception:
+            root_key = str(glyph_id or "")
+        try:
+            path = self._preview_layer_path(
+                glyph_layer, package, location, (root_key,), 0
+            )
+            return None if path is None or path.isEmpty() else path
         except Exception:
             return None
-
-    def _preview_plain_contours(self, glyph_layer: Any) -> list[Any]:
-        """Fallback for simple glyphs if the canvas-info query is unavailable."""
-        try:
-            return list(glyph_layer.getContours())
-        except Exception:
-            return []
 
     def _kerning_data(self, font: Any, package: Any) -> tuple[Any, dict[tuple[str, str], float]]:
         cache = getattr(self, "_kerning_cache", None)
@@ -751,7 +861,7 @@ class PreviewWidget:
             # Prefer FontLab's occurrence-aware outline tree. Unlike a
             # decomposed layer snapshot, it resolves component placement at
             # this exact variation location for every preview refresh.
-            combined_path = self._preview_glyph_path(glyph, location)
+            combined_path = self._preview_glyph_path(glyph, glyph_layer, package, location)
             if combined_path is None:
                 # Safe non-destructive fallback for ordinary, non-composite
                 # outlines on FontLab builds lacking the info-tree query.
