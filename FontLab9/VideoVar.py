@@ -26,7 +26,7 @@ from typing import Any
 
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.2.0-preview"
+APP_VERSION = "0.3.0-preview"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 1
@@ -127,84 +127,6 @@ def interpolate_keyframes(
     return output
 
 
-def _node_is_on_curve(node: Any) -> bool:
-    """Use FontLab's explicit node predicate; fall back to its node type label."""
-    predicate = _read(node, "isOn", None)
-    if predicate is not None:
-        return bool(predicate)
-    node_type = str(_read(node, "type", "")).strip().lower()
-    return node_type in ("on", "curve", "1", "flnode::nodetype::on")
-
-
-def _node_xy(node: Any) -> tuple[float, float]:
-    return (_as_float(_read(node, "x", 0.0)), _as_float(_read(node, "y", 0.0)))
-
-
-def _contour_to_qpath(gui: Any, contour: Any) -> Any:
-    """Convert FontLab on/off-curve nodes to a Qt path."""
-    path = gui.QPainterPath()
-    nodes = list(_read(contour, "nodes", []) or [])
-    if len(nodes) < 2:
-        return path
-
-    on_indices = [index for index, node in enumerate(nodes) if _node_is_on_curve(node)]
-    if not on_indices:
-        return path
-
-    closed = bool(_read(contour, "closed", False))
-    first_xy = _node_xy(nodes[on_indices[0]])
-    path.moveTo(first_xy[0], first_xy[1])
-
-    segment_count = len(on_indices) if closed else max(0, len(on_indices) - 1)
-    for segment_index in range(segment_count):
-        start_index = on_indices[segment_index]
-        end_index = on_indices[(segment_index + 1) % len(on_indices)]
-        handles = []
-        cursor = (start_index + 1) % len(nodes)
-        while cursor != end_index:
-            if not _node_is_on_curve(nodes[cursor]):
-                handles.append(_node_xy(nodes[cursor]))
-            cursor = (cursor + 1) % len(nodes)
-            if not closed and cursor == 0:
-                break
-
-        end_xy = _node_xy(nodes[end_index])
-        if not handles:
-            path.lineTo(end_xy[0], end_xy[1])
-        elif len(handles) == 1:
-            control = handles[0]
-            path.quadTo(control[0], control[1], end_xy[0], end_xy[1])
-        elif len(handles) == 2:
-            c1, c2 = handles
-            path.cubicTo(c1[0], c1[1], c2[0], c2[1], end_xy[0], end_xy[1])
-        else:
-            # Consecutive TrueType off-curves imply on-curve midpoints.
-            for handle_index in range(len(handles) - 1):
-                control = handles[handle_index]
-                following = handles[handle_index + 1]
-                implied = ((control[0] + following[0]) / 2.0,
-                           (control[1] + following[1]) / 2.0)
-                path.quadTo(control[0], control[1], implied[0], implied[1])
-            last_control = handles[-1]
-            path.quadTo(last_control[0], last_control[1], end_xy[0], end_xy[1])
-
-    if closed:
-        path.closeSubpath()
-    return path
-
-
-def _layer_outline_path(gui: Any, layer: Any) -> Any:
-    """Combine layer contours with non-zero winding fill, preserving counters."""
-    combined = gui.QPainterPath()
-    winding = getattr(gui.QPainterPath, "WindingFill", None)
-    if winding is not None:
-        combined.setFillRule(winding)
-    contours = _read(layer, "getContours", [])
-    for contour in list(contours or []):
-        combined.addPath(_contour_to_qpath(gui, contour))
-    return combined
-
-
 def _safe_file_dialog_path(result: Any) -> str:
     """Normalize Qt/PythonQt file-dialog return values."""
     if isinstance(result, (tuple, list)):
@@ -283,6 +205,10 @@ class VideoVarWindow:
         self.axis_boxes: dict[str, Any] = {}
         self._updating_controls = False
         self._backend_info: dict[str, Any] = {}
+        self._preview_canvas_ref: Any = None
+        self._preview_textblock: Any = None
+        self._preview_last_text = ""
+        self._preview_last_size = 0
 
         self.window = qt_gui.QDialog(None, qt_core.Qt.Window)
         self.window.setWindowTitle(f"{APP_TITLE} — FontLab 9")
@@ -299,7 +225,8 @@ class VideoVarWindow:
         root.addWidget(self.font_label)
 
         self.notice_label = qt_gui.QLabel(
-            "Preview stage: axis animation and project data. The source font is not modified."
+            "VideoVar uses FontLab's own text layout and variable-font renderer. "
+            "The source font and its global variation location are not changed."
         )
         self.notice_label.setWordWrap(True)
         root.addWidget(self.notice_label)
@@ -330,7 +257,7 @@ class VideoVarWindow:
         self.fps_spin = self._int_spin(1, 120, 30)
         self.width_spin = self._int_spin(64, 8192, 800)
         self.height_spin = self._int_spin(64, 8192, 600)
-        self.font_size_spin = self._int_spin(12, 1000, 160)
+        self.font_size_spin = self._int_spin(12, 1000, 72)
         self.time_spin = self._double_spin(0.0, 600.0, 0.0, 3)
         settings_layout.addWidget(qt_gui.QLabel("Duration (s)"), 0, 0)
         settings_layout.addWidget(self.duration_spin, 0, 1)
@@ -360,14 +287,23 @@ class VideoVarWindow:
         key_layout.addLayout(key_buttons)
         root.addWidget(key_group)
 
-        preview_group = qt_gui.QGroupBox("Live variable-font preview")
+        preview_group = qt_gui.QGroupBox("Native FontLab preview")
         preview_layout = qt_gui.QVBoxLayout(preview_group)
-        self.preview_canvas = qt_gui.QLabel("Preparing font preview…")
-        self.preview_canvas.setMinimumSize(640, 280)
-        self.preview_canvas.setAlignment(qt_core.Qt.AlignCenter)
-        self.preview_canvas.setWordWrap(True)
-        preview_layout.addWidget(self.preview_canvas)
-        self.preview_label = qt_gui.QLabel("")
+        self.preview_help = qt_gui.QLabel(
+            "Open a spare Glyph Window for this font, switch it to Text (T) or Metrics (M) mode, "
+            "make it the active FontLab canvas, then connect it below. VideoVar adds a separate "
+            "native text block to that canvas; it does not replace your existing text."
+        )
+        self.preview_help.setWordWrap(True)
+        preview_layout.addWidget(self.preview_help)
+        preview_buttons = qt_gui.QHBoxLayout()
+        self.connect_preview_button = qt_gui.QPushButton("Connect active FontLab window")
+        self.disconnect_preview_button = qt_gui.QPushButton("Remove native preview")
+        self.disconnect_preview_button.setEnabled(False)
+        preview_buttons.addWidget(self.connect_preview_button)
+        preview_buttons.addWidget(self.disconnect_preview_button)
+        preview_layout.addLayout(preview_buttons)
+        self.preview_label = qt_gui.QLabel("Native preview is not connected.")
         self.preview_label.setWordWrap(True)
         preview_layout.addWidget(self.preview_label)
         root.addWidget(preview_group)
@@ -408,8 +344,10 @@ class VideoVarWindow:
 
         self.duration_spin.valueChanged.connect(self._duration_changed)
         self.time_spin.valueChanged.connect(self._time_changed)
-        self.font_size_spin.valueChanged.connect(lambda *args: self._update_interpolated_preview())
-        self.text_edit.textChanged.connect(lambda *args: self._update_interpolated_preview())
+        self.font_size_spin.valueChanged.connect(lambda *args: self._on_preview_size_changed())
+        self.text_edit.textChanged.connect(lambda *args: self._on_preview_text_changed())
+        self.connect_preview_button.clicked.connect(lambda *args: self.connect_native_preview())
+        self.disconnect_preview_button.clicked.connect(lambda *args: self.disconnect_native_preview())
         self.add_key_button.clicked.connect(lambda *args: self.add_keyframe())
         self.delete_key_button.clicked.connect(lambda *args: self.delete_selected_keyframe())
         self.key_list.itemDoubleClicked.connect(lambda item: self._select_keyframe(item))
@@ -417,7 +355,8 @@ class VideoVarWindow:
         self.load_project_button.clicked.connect(lambda *args: self.load_project())
         self.refresh_font_button.clicked.connect(lambda *args: self.refresh_font())
         self.test_export_button.clicked.connect(lambda *args: self.test_video_export())
-        close_button.clicked.connect(lambda *args: self.window.close())
+        close_button.clicked.connect(lambda *args: self._close_window())
+        self.window.finished.connect(lambda *args: self.disconnect_native_preview())
 
         if self.axes:
             self.keyframes.append({"time": 0.0, "axes": dict(self.defaults)})
@@ -498,127 +437,168 @@ class VideoVarWindow:
         parts = [f"t = {time_value:.3f} s"]
         parts.extend(f"{tag} = {value:.3f}" for tag, value in values.items())
         self.preview_label.setText("\n".join(parts) if parts else "No variable axes detected.")
-        try:
-            message = self._render_text_preview(values)
-            if message:
-                self.status_label.setText(message)
-        except Exception as error:
-            self.preview_canvas.setPixmap(self.gui.QPixmap())
-            self.preview_canvas.setText("Text preview unavailable:\n" + str(error))
-            self.status_label.setText("Text preview unavailable: " + str(error))
+        if self._preview_textblock is not None:
+            try:
+                self._apply_native_preview_location(values)
+            except Exception as error:
+                self.preview_label.setText(
+                    "Native preview update failed:\n" + str(error)
+                )
+                self.status_label.setText("Native preview update failed: " + str(error))
 
-    def _glyph_for_codepoint(self, codepoint: int) -> Any:
-        finder = getattr(self.package, "findUnicode", None)
-        if not callable(finder):
-            raise RuntimeError("The current FontLab font does not expose findUnicode().")
-        glyph = finder(codepoint)
-        if glyph is None and codepoint != 0:
-            glyph = finder(0)
-        return glyph
-
-    def _interpolated_glyph_layer(self, glyph: Any, location: Any) -> Any:
-        interpolate = getattr(glyph, "interpolateInstance", None)
-        if callable(interpolate):
-            return interpolate(location, False)
-        active_layer = _read(glyph, "activeLayer", None)
-        if active_layer is not None:
-            return active_layer
-        layers = list(_read(glyph, "layers", []) or [])
-        return layers[0] if layers else None
-
-    def _render_text_preview(self, axis_values: dict[str, float]) -> str:
-        """Render a simple Unicode text run from FontLab-interpolated outlines.
-
-        Character-to-glyph mapping is supported here. Full OpenType shaping,
-        ligatures, mark positioning and script-specific layout are later stages.
-        """
+    def _active_text_canvas(self) -> Any:
         import fontlab as fl
 
-        location_values = {}
-        for axis in self.axes:
-            short_name = axis.get("short") or axis["tag"]
-            location_values[short_name] = _as_float(
-                axis_values.get(axis["tag"], axis["default"]), axis["default"]
+        workspace = fl.flWorkspace.instance()
+        canvas = workspace.getActiveCanvas()
+        if canvas is None:
+            raise RuntimeError(
+                "No active FontLab canvas. Open a spare Glyph Window in Text or Metrics mode first."
             )
+        return workspace, canvas
+
+    def connect_native_preview(self) -> None:
+        """Attach an independent native flTextBlock to the active FontLab canvas."""
+        if self._preview_textblock is not None:
+            self.disconnect_native_preview()
+
+        try:
+            import fontlab as fl
+
+            workspace, canvas = self._active_text_canvas()
+            text_block = fl.flTextBlock.createInstance()
+            text_block.init(canvas)
+            text_block.package = self.package
+            text_block.fontSize = int(_as_float(_read(self.font_size_spin, "value", 72), 72))
+            text_block.setString(str(self.text_edit.toPlainText() or ""))
+            text_block.setShowCursor(False)
+            text_block.locked = True
+            text_block.reformat()
+
+            glyph_infos = list(text_block.getAllGlyphs() or [])
+            if not glyph_infos and str(self.text_edit.toPlainText() or "").strip():
+                text_block.removedFromCanvas()
+                raise RuntimeError(
+                    "FontLab did not create glyph occurrences for the preview text. "
+                    "Try a Glyph Window in Text or Metrics mode."
+                )
+
+            self._preview_canvas_ref = canvas
+            self._preview_textblock = text_block
+            self._preview_last_text = str(self.text_edit.toPlainText() or "")
+            self._preview_last_size = int(_as_float(_read(self.font_size_spin, "value", 72), 72))
+            self.connect_preview_button.setEnabled(False)
+            self.disconnect_preview_button.setEnabled(True)
+            self._apply_native_preview_location()
+            try:
+                canvas.refresh()
+                workspace.setActiveCanvas(canvas)
+            except Exception:
+                pass
+            self.preview_label.setText(
+                f"Connected to FontLab canvas. Native glyph occurrences: {len(glyph_infos)}."
+            )
+            self.status_label.setText(
+                "Preview is rendered by FontLab's native text engine, including its shaping and spacing."
+            )
+        except Exception as error:
+            self._preview_canvas_ref = None
+            self._preview_textblock = None
+            self.connect_preview_button.setEnabled(True)
+            self.disconnect_preview_button.setEnabled(False)
+            self._show_error("Could not connect native preview", error)
+
+    def _apply_native_preview_location(self, values: dict[str, float] | None = None) -> None:
+        if self._preview_textblock is None:
+            return
+
+        import fontlab as fl
+
+        text_block = self._preview_textblock
+        canvas = self._preview_canvas_ref
+        text = str(self.text_edit.toPlainText() or "")
+        size = int(_as_float(_read(self.font_size_spin, "value", 72), 72))
+
+        if text != self._preview_last_text:
+            text_block.setString(text)
+            self._preview_last_text = text
+            text_block.reformat()
+
+        if size != self._preview_last_size:
+            text_block.fontSize = size
+            self._preview_last_size = size
+            text_block.reformat()
+
+        if values is None:
+            values = self._current_axis_values()
+        location_values = {
+            axis["tag"]: _as_float(
+                values.get(axis["tag"], axis["default"]), axis["default"]
+            )
+            for axis in self.axes
+        }
         location = fl.flLocation(location_values)
 
-        width, height = 640, 280
-        image = self.gui.QImage(width, height, self.gui.QImage.Format_ARGB32)
-        image.fill(self.gui.QColor("#FFFFFF"))
+        glyph_infos = list(text_block.getAllGlyphs() or [])
+        applied = 0
+        for glyph_info in glyph_infos:
+            set_location = getattr(glyph_info, "setLocation", None)
+            if not callable(set_location):
+                raise RuntimeError(
+                    "This FontLab build does not expose flGlyphInfo.setLocation()."
+                )
+            if set_location(location):
+                applied += 1
 
-        painter = self.gui.QPainter(image)
-        missing_count = 0
-        try:
-            painter.setRenderHint(self.gui.QPainter.Antialiasing, True)
-            painter.setPen(self.core.Qt.NoPen)
-            painter.setBrush(self.gui.QColor("#151515"))
+        text_block.reformat()
+        if canvas is not None:
+            canvas.refresh()
+        fl.Update()
+        self.preview_label.setText(
+            f"Native FontLab preview connected · {applied}/{len(glyph_infos)} glyph locations updated."
+        )
 
-            upm = max(1.0, _as_float(_read(self.package, "upm", 1000), 1000.0))
-            source_text = str(self.text_edit.toPlainText() or "")
-            lines = source_text.split("\n") or [""]
-            glyph_cache = {}
-            rendered_lines = []
+    def _on_preview_text_changed(self) -> None:
+        if self._preview_textblock is not None:
+            try:
+                self._apply_native_preview_location()
+            except Exception as error:
+                self.status_label.setText("Preview text update failed: " + str(error))
 
-            for line in lines:
-                items = []
-                cursor_x = 0.0
-                for character in line:
-                    if character == "\t":
-                        cursor_x += upm * 2.0
-                        continue
-                    codepoint = ord(character)
-                    if codepoint not in glyph_cache:
-                        glyph = self._glyph_for_codepoint(codepoint)
-                        if glyph is None:
-                            glyph_cache[codepoint] = (None, upm * 0.5)
-                            missing_count += 1
-                        else:
-                            layer = self._interpolated_glyph_layer(glyph, location)
-                            if layer is None:
-                                glyph_cache[codepoint] = (None, upm * 0.5)
-                                missing_count += 1
-                            else:
-                                outline = _layer_outline_path(self.gui, layer)
-                                advance = _as_float(
-                                    _read(layer, "advanceWidth", _read(glyph, "advanceWidth", upm * 0.5)),
-                                    upm * 0.5,
-                                )
-                                glyph_cache[codepoint] = (outline, advance)
-                    outline, advance = glyph_cache[codepoint]
-                    items.append((outline, cursor_x))
-                    cursor_x += advance
-                rendered_lines.append((items, cursor_x))
+    def _on_preview_size_changed(self) -> None:
+        if self._preview_textblock is not None:
+            try:
+                self._apply_native_preview_location()
+            except Exception as error:
+                self.status_label.setText("Preview size update failed: " + str(error))
 
-            max_line_width = max([item[1] for item in rendered_lines] or [upm])
-            line_height = upm * 1.2
-            block_height = upm + max(0, len(rendered_lines) - 1) * line_height
-            requested_size = _as_float(_read(self.font_size_spin, "value", 160), 160.0)
-            scale = min(
-                requested_size / upm,
-                (width - 56.0) / max(max_line_width, 1.0),
-                (height - 40.0) / max(block_height, 1.0),
-            )
-            scale = max(0.001, scale)
-            top = (height - block_height * scale) / 2.0
+    def disconnect_native_preview(self) -> None:
+        """Remove only the temporary VideoVar text block; leave the font untouched."""
+        text_block, canvas = self._preview_textblock, self._preview_canvas_ref
+        self._preview_textblock = None
+        self._preview_canvas_ref = None
+        self._preview_last_text = ""
+        self._preview_last_size = 0
+        if text_block is not None:
+            try:
+                if canvas is not None:
+                    canvas.removeTextBlock(text_block)
+                text_block.removedFromCanvas()
+            except Exception as error:
+                self.status_label.setText("Native preview cleanup warning: " + str(error))
+            try:
+                if canvas is not None:
+                    canvas.refresh()
+            except Exception:
+                pass
+        if hasattr(self, "connect_preview_button"):
+            self.connect_preview_button.setEnabled(True)
+            self.disconnect_preview_button.setEnabled(False)
+            self.preview_label.setText("Native preview is not connected.")
 
-            for row, (items, line_width) in enumerate(rendered_lines):
-                baseline_y = top + upm * scale + row * line_height * scale
-                start_x = (width - line_width * scale) / 2.0
-                for outline, glyph_x in items:
-                    if outline is None:
-                        continue
-                    painter.save()
-                    painter.translate(start_x + glyph_x * scale, baseline_y)
-                    painter.scale(scale, -scale)
-                    painter.drawPath(outline)
-                    painter.restore()
-        finally:
-            painter.end()
-
-        self.preview_canvas.setPixmap(self.gui.QPixmap.fromImage(image))
-        if missing_count:
-            return f"Preview rendered; {missing_count} missing glyph(s) were replaced by spacing."
-        return "Live preview uses FontLab-interpolated outlines. Basic character layout; OpenType shaping is not included yet."
+    def _close_window(self) -> None:
+        self.disconnect_native_preview()
+        self.window.close()
 
     def add_keyframe(self) -> None:
         if not self.axes:
@@ -777,6 +757,7 @@ class VideoVarWindow:
             new_axes = _font_axes(font)
             if not new_axes:
                 raise RuntimeError("The current font has no variable axes.")
+            self.disconnect_native_preview()
             self.font = font
             try:
                 self.package = fl.flPackage(font)
