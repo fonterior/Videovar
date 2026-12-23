@@ -593,6 +593,10 @@ class VideoVarWindow:
         encoders = self._backend_info.get("encoders", set())
         webm_ok = "libvpx-vp9" in encoders
         mp4_ok = "libx264" in encoders
+        if webm_ok and not mp4_ok:
+            self.format_combo.setCurrentIndex(0)
+        elif mp4_ok and not webm_ok:
+            self.format_combo.setCurrentIndex(1)
         self.backend_label.setText(
             f"FFmpeg found: {self._backend_info.get('version', 'unknown')}\n"
             f"System: {platform.system()} / {platform.machine()}\n"
@@ -606,7 +610,7 @@ class VideoVarWindow:
             self._refresh_backend_status()
             return
 
-        format_id = str(self.format_combo.itemData(self.format_combo.currentIndex()))
+        format_id = "webm" if self.format_combo.currentIndex() == 0 else "mp4"
         if format_id == "webm":
             extension = ".webm"
             codec = "libvpx-vp9"
