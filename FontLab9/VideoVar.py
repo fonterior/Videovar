@@ -1,5 +1,5 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.3.3-fontlab9-ui
+# Version: 0.3.4-fontlab9-ui
 # SPDX-License-Identifier: MIT
 """VideoVar for FontLab 9.
 
@@ -24,7 +24,7 @@ import traceback
 from typing import Any, Callable
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.3.3-fontlab9-ui"
+APP_VERSION = "0.3.4-fontlab9-ui"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 2
@@ -104,21 +104,42 @@ def _interp_color(points: list[dict[str, Any]], t: float, default: str = "#00000
 
 def _font_axes(font: Any) -> list[dict[str, Any]]:
     axes = []
-    for axis in list(_read(font, "axes", []) or []):
+    axis_source = list(_read(font, "axes", []) or [])
+    try:
+        import fontlab as fl
+        package = fl.flPackage(font)
+    except Exception:
+        package = None
+
+    for axis in axis_source:
         tag = str(_read(axis, "tag", "") or "").strip()
         if not tag:
             continue
-        name = str(_read(axis, "name", tag) or tag)
-        minimum = _num(_read(axis, "minimal", _read(axis, "minValue", 0.0)))
-        default = _num(_read(axis, "default", _read(axis, "defaultValue", minimum)), minimum)
-        maximum = _num(_read(axis, "maximum", _read(axis, "maxValue", default)), default)
+        short = str(_read(axis, "shortName", _read(axis, "short_name", "")) or "").strip()
+        # Resolve the canonical FontLab axis object through flPackage. Its
+        # shortName is the key used by flLocation (e.g. wt, not wght).
+        if package is not None:
+            try:
+                canonical = package.findAxisShort(short) if short else None
+                if canonical is None:
+                    canonical = package.findAxis(tag)
+                if canonical is not None:
+                    tag = str(_read(canonical, "tag", tag) or tag)
+                    short = str(_read(canonical, "shortName", short) or short)
+                    axis = canonical
+            except Exception:
+                pass
+        minimum = _num(_read(axis, "minimal", _read(axis, "minValue", _read(axis, "designMin", 0.0))))
+        default = _num(_read(axis, "default", _read(axis, "defaultValue", _read(axis, "designDef", minimum))), minimum)
+        maximum = _num(_read(axis, "maximum", _read(axis, "maxValue", _read(axis, "designMax", default))), default)
         if maximum < minimum:
             minimum, maximum = maximum, minimum
         default = _clamp(default, minimum, maximum)
-        short = str(_read(axis, "shortName", _read(axis, "short_name", "")) or "")
-        axes.append({"tag": tag, "short": short, "name": name, "min": minimum, "default": default, "max": maximum})
+        if not short:
+            short = tag
+        axes.append({"tag": tag, "short": short, "name": str(_read(axis, "name", tag) or tag),
+                     "min": minimum, "default": default, "max": maximum})
     return axes
-
 
 def _font_label(font: Any) -> str:
     name = str(_read(font, "fontName", "Font") or "Font")
@@ -160,6 +181,81 @@ def _font_units_per_em(font: Any) -> float:
         pass
     return 1000.0
 
+
+def _kerning_object_name(value: Any) -> str:
+    """Extract a glyph/group name from FontLab's kerning wrapper objects."""
+    if isinstance(value, str):
+        return value
+    for key in ("name", "id"):
+        candidate = _read(value, key, None)
+        if isinstance(candidate, str) and candidate:
+            return candidate
+    data = _read(value, "asDict", None)
+    if isinstance(data, dict):
+        for key in ("name", "id", "glyph", "group", "key"):
+            candidate = data.get(key)
+            if isinstance(candidate, str) and candidate:
+                return candidate
+    return ""
+
+
+def _kerning_pair_names(pair: Any) -> tuple[str, str] | None:
+    """Read a pair key from tuple or fgKerningObjectPair."""
+    if isinstance(pair, (tuple, list)) and len(pair) == 2:
+        left = _kerning_object_name(pair[0])
+        right = _kerning_object_name(pair[1])
+        if left and right:
+            return left, right
+    left_obj = _read(pair, "left", None)
+    right_obj = _read(pair, "right", None)
+    if left_obj is not None and right_obj is not None:
+        left = _kerning_object_name(left_obj)
+        right = _kerning_object_name(right_obj)
+        if left and right:
+            return left, right
+    data = _read(pair, "asDict", None)
+    if isinstance(data, dict):
+        left = _kerning_object_name(data.get("left", data.get("first")))
+        right = _kerning_object_name(data.get("right", data.get("second")))
+        if left and right:
+            return left, right
+    return None
+
+
+def _plain_kerning_map(kerning: Any) -> dict[tuple[str, str], float]:
+    """Flatten FontLab plain kerning pairs when the API exposes them."""
+    result: dict[tuple[str, str], float] = {}
+    if kerning is None:
+        return result
+    sources = []
+    for method_name in ("getPlainPairsDict", "asDict", "items"):
+        try:
+            source = _read(kerning, method_name, None)
+            if source is not None:
+                sources.append(source)
+        except Exception:
+            pass
+    for source in sources:
+        try:
+            items = source.items() if isinstance(source, dict) else list(source)
+        except Exception:
+            continue
+        for entry in items:
+            try:
+                if len(entry) != 2:
+                    continue
+                key, value = entry
+                if isinstance(key, str) and isinstance(value, dict):
+                    for right_name, kern_value in value.items():
+                        result[(key, str(right_name))] = _num(kern_value)
+                    continue
+                names = _kerning_pair_names(key)
+                if names:
+                    result[names] = _num(value)
+            except Exception:
+                continue
+    return result
+
 def _new_layer(font: Any, index: int) -> dict[str, Any]:
     axes = _font_axes(font) if font is not None else []
     curves = {}
@@ -168,11 +264,11 @@ def _new_layer(font: Any, index: int) -> dict[str, Any]:
         curves[axis["tag"]] = [{"t": 0.0, "v": v}, {"t": 1.0, "v": v}]
     return {
         "name": "Слой %d" % (index + 1), "font": font, "font_path": _font_path(font),
-        "text": "Наберите свой текст.", "align": "center", "visible": True,
+        "text": "Наберите свой текст.", "align": "left", "visible": True,
         "position": {"x": 400.0, "y": 300.0},
         "alpha": [{"t": 0.0, "v": 1.0}, {"t": 1.0, "v": 1.0}],
         "size": [{"t": 0.0, "v": 50.0}, {"t": 1.0, "v": 50.0}],
-        "color": [{"t": 0.0, "color": "#202020"}, {"t": 1.0, "color": "#202020"}],
+        "color": [{"t": 0.0, "color": "#000000"}, {"t": 1.0, "color": "#000000"}],
         "x_offset": [{"t": 0.0, "v": 0.0}, {"t": 1.0, "v": 0.0}],
         "y_offset": [{"t": 0.0, "v": 0.0}, {"t": 1.0, "v": 0.0}],
         "axes": axes, "axis_curves": curves,
@@ -447,6 +543,42 @@ class PreviewWidget:
         self.dragging = False
         self.owner.save_active_layer()
 
+    def _kerning_data(self, font: Any, package: Any) -> tuple[Any, dict[tuple[str, str], float]]:
+        cache = getattr(self, "_kerning_cache", None)
+        if cache is None:
+            cache = {}
+            self._kerning_cache = cache
+        key = (id(font), _font_path(font))
+        if key in cache:
+            return cache[key]
+        kerning = None
+        for source in (package, font):
+            try:
+                candidate = source.kerning()
+            except Exception:
+                candidate = _read(source, "kerning", None)
+            if candidate is not None:
+                kerning = candidate
+                break
+        lookup = _plain_kerning_map(kerning)
+        result = (kerning, lookup)
+        cache[key] = result
+        return result
+
+    def _kerning_value(self, kerning: Any, lookup: dict[tuple[str, str], float],
+                       left_name: str, right_name: str) -> float:
+        if not left_name or not right_name:
+            return 0.0
+        pair = (left_name, right_name)
+        if pair in lookup:
+            return lookup[pair]
+        if kerning is not None:
+            try:
+                return _num(kerning.get(pair), 0.0)
+            except Exception:
+                pass
+        return 0.0
+
     def _draw_glyph_line(self, painter: Any, layer: dict[str, Any], text: str,
                          baseline_x: float, baseline_y: float, size: float,
                          color: str, axis_values: dict[str, float]) -> None:
@@ -458,67 +590,128 @@ class PreviewWidget:
             package = fl.flPackage(font)
         except Exception:
             return
-        axis_location = {}
+
+        short_location = {}
+        tag_location = {}
         for axis in layer.get("axes", []):
-            tag = axis.get("tag")
-            if not tag: continue
-            # FontLab's flLocation expects the axis short name (e.g. 'wt'),
-            # while project curves are keyed by the OpenType tag (e.g. 'wght').
-            short = str(axis.get("short", "") or "")
-            axis_location[short or tag] = _num(axis_values.get(tag), _num(axis.get("default")))
-        try:
-            location = fl.flLocation(axis_location) if axis_location else package.location()
-        except Exception:
-            location = package.location()
+            tag = str(axis.get("tag", "") or "").strip()
+            if not tag:
+                continue
+            value = _num(axis_values.get(tag), _num(axis.get("default")))
+            short = str(axis.get("short", "") or "").strip()
+            axis_object = None
+            try:
+                axis_object = package.findAxisShort(short) if short else None
+                if axis_object is None:
+                    axis_object = package.findAxis(tag)
+            except Exception:
+                pass
+            canonical_short = str(_read(axis_object, "shortName", short) or short).strip()
+            canonical_tag = str(_read(axis_object, "tag", tag) or tag).strip()
+            short_location[canonical_short or canonical_tag] = value
+            tag_location[canonical_tag or tag] = value
+
+        location = None
+        if short_location:
+            try:
+                location = fl.flLocation(short_location)
+            except Exception:
+                try:
+                    location = fl.flLocation(tag_location)
+                except Exception:
+                    location = None
+        if location is None:
+            try:
+                location = package.location()
+            except Exception:
+                location = fl.flLocation()
+
         glyph_records = []
         for char in text:
-            cp = ord(char)
             try:
-                glyph = package.findUnicode(cp)
+                glyph = package.findUnicode(ord(char))
             except Exception:
                 glyph = None
             if glyph is None:
-                glyph_records.append((None, None, char))
+                glyph_records.append((None, None, char, ""))
                 continue
-            glyph_layer = None
             try:
-                glyph_layer = glyph.interpolateInstance(location, True)
+                # Keep fractional coordinates so small axis changes are visible.
+                glyph_layer = glyph.interpolateInstance(location, False)
             except Exception:
                 glyph_layer = _read(glyph, "activeLayer", _read(glyph, "bodyLayer", None))
-            glyph_records.append((glyph, glyph_layer, char))
+            glyph_records.append((glyph, glyph_layer, char,
+                                  str(_read(glyph, "name", "") or "")))
+
+        kerning, kerning_lookup = self._kerning_data(font, package)
         upm = _font_units_per_em(font)
         scale = size / max(upm, 1.0)
-        # Recompute widths using the resolved UPM.
+
+        # Apply native FontLab pair kerning before placing the next glyph.
         widths = []
-        total = 0.0
-        for glyph, glyph_layer, char in glyph_records:
+        cursor_units = 0.0
+        previous_name = ""
+        for glyph, glyph_layer, char, glyph_name in glyph_records:
             if glyph is None:
-                advance = (upm * (0.32 if char.isspace() else 0.55))
+                advance = upm * (0.32 if char.isspace() else 0.55)
             else:
-                advance = _num(_read(glyph_layer, "advanceWidth", _read(glyph, "advanceWidth", upm * 0.5)), upm * 0.5)
-            widths.append((glyph, glyph_layer, char, total, advance))
-            total += advance * scale
-        align = layer.get("align", "center")
+                advance = _num(
+                    _read(glyph_layer, "advanceWidth",
+                          _read(glyph, "advanceWidth", upm * 0.5)),
+                    upm * 0.5
+                )
+            if previous_name and glyph_name and not char.isspace():
+                cursor_units += self._kerning_value(
+                    kerning, kerning_lookup, previous_name, glyph_name
+                )
+            widths.append((glyph, glyph_layer, char, cursor_units, advance))
+            cursor_units += advance
+            previous_name = glyph_name if glyph_name and not char.isspace() else ""
+
+        total = cursor_units * scale
+        align = layer.get("align", "left")
         line_x = baseline_x - (total / 2.0 if align == "center" else total if align == "right" else 0.0)
-        painter.save()
-        painter.setPen(self.owner.gui.QPen(self.owner.gui.QColor(color)))
+
+        brush = self.owner.gui.QBrush(self.owner.gui.QColor(color))
         for glyph, glyph_layer, char, advance_pos, advance in widths:
-            if glyph_layer is not None:
+            if glyph_layer is None:
+                continue
+            try:
+                contours = list(glyph_layer.getContours())
+            except Exception:
+                contours = []
+            if not contours:
+                continue
+            glyph_saved = False
+            try:
+                # Fill a combined path once so counters remain holes; a pen-only
+                # drawPath produced the pale outline-only appearance.
+                combined_path = self.owner.gui.QPainterPath()
                 try:
-                    contours = list(glyph_layer.getContours())
+                    combined_path.setFillRule(self.owner.core.Qt.WindingFill)
                 except Exception:
-                    contours = []
+                    pass
                 for contour in contours:
                     try:
-                        path = contour.path()
-                        painter.save()
-                        painter.translate(line_x + advance_pos * scale, baseline_y)
-                        painter.scale(scale, -scale)
-                        painter.drawPath(path)
-                        painter.restore()
+                        combined_path.addPath(contour.path())
                     except Exception:
                         continue
-        painter.restore()
+                if combined_path.isEmpty():
+                    continue
+                painter.save()
+                glyph_saved = True
+                painter.translate(line_x + advance_pos * scale, baseline_y)
+                painter.scale(scale, -scale)
+                painter.fillPath(combined_path, brush)
+                painter.restore()
+                glyph_saved = False
+            except Exception:
+                if glyph_saved:
+                    try:
+                        painter.restore()
+                    except Exception:
+                        pass
+                continue
 
     def paint(self) -> None:
         self.widget.update()
@@ -990,7 +1183,7 @@ class VideoVarWindow:
             fonts_by_path = {_font_path(f): f for f in self.fonts if _font_path(f)}
             restored = []
             for raw in data.get("layers", []):
-                item = dict(raw); item["font"] = fonts_by_path.get(item.get("font_path", ""))
+                item = dict(raw); item.setdefault("align", "left"); item["font"] = fonts_by_path.get(item.get("font_path", ""))
                 if item["font"] is not None:
                     item["axes"] = _font_axes(item["font"])
                     for ax in item["axes"]:
