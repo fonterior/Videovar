@@ -1,939 +1,1143 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.2.0-render-probe
+# Version: 0.3.2-fontlab9-ui
 # SPDX-License-Identifier: MIT
-"""VideoVar for FontLab 9 — native rendering integration probe.
+"""VideoVar for FontLab 9.
 
-This version keeps the source font untouched. It adds an isolated test of
-FontLab's native flCanvas + flTextBlock rendering path inside the VideoVar
-dialog. The native preview is experimental; animation layers and final video
-rendering are not implemented yet.
+A FontLab-native port of the VideoVar web UI.  The preview is a VideoVar-owned
+Qt widget.  It reads font data and creates interpolated glyph layers without
+changing the active FontLab canvas, current font location, glyph outlines, or
+master data.
+
+Text shaping note: the first FontLab port draws Unicode glyphs in sequence and
+uses FontLab's interpolated outline data. Advanced shaping (OpenType GSUB,
+GPOS, contextual substitutions and kerning) is not yet equivalent to the web
+fontkit engine and is deliberately not claimed to be.
 """
-
 from __future__ import annotations
 
 import json
 import math
 import os
-import platform
-import subprocess
+import struct
 import sys
 import traceback
-from typing import Any
-
+from typing import Any, Callable
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.2.0-render-probe"
+APP_VERSION = "0.3.2-fontlab9-ui"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
-PROJECT_VERSION = 1
+PROJECT_VERSION = 2
+
+LIGHT = {
+    "window": "#f2f3f5", "panel": "#ffffff", "panel2": "#f7f8fa",
+    "text": "#202124", "muted": "#6b7280", "border": "#d8dce2",
+    "accent": "#64748b", "accent_text": "#ffffff", "grid": "#e6e8ec",
+    "canvas": "#ffffff", "curve": "#64748b", "point": "#ffffff",
+    "point_border": "#475569", "selection": "#e8edf3", "input": "#ffffff",
+}
+DARK = {
+    "window": "#202226", "panel": "#292c31", "panel2": "#24272c",
+    "text": "#e7e9ed", "muted": "#a0a6b0", "border": "#41464f",
+    "accent": "#9aa7b8", "accent_text": "#17191d", "grid": "#3a3f47",
+    "canvas": "#f8f8f8", "curve": "#68798e", "point": "#ffffff",
+    "point_border": "#475569", "selection": "#39414c", "input": "#202328",
+}
 
 
 def _read(obj: Any, name: str, default: Any = None) -> Any:
-    """Read a PythonQt/FontLab property, accepting either property or method."""
     try:
         value = getattr(obj, name)
-    except Exception:
-        return default
-    try:
         return value() if callable(value) else value
     except Exception:
         return default
 
 
-def _as_float(value: Any, default: float = 0.0) -> float:
+def _num(value: Any, default: float = 0.0) -> float:
     try:
         result = float(value)
         return result if math.isfinite(result) else default
-    except (TypeError, ValueError, OverflowError):
+    except Exception:
         return default
 
 
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
+
+
+def _interp(points: list[dict[str, Any]], t: float, default: float) -> float:
+    if not points:
+        return default
+    pts = sorted(points, key=lambda p: _num(p.get("t")))
+    if t <= _num(pts[0].get("t")):
+        return _num(pts[0].get("v"), default)
+    if t >= _num(pts[-1].get("t")):
+        return _num(pts[-1].get("v"), default)
+    for a, b in zip(pts, pts[1:]):
+        ta, tb = _num(a.get("t")), _num(b.get("t"))
+        if ta <= t <= tb:
+            f = 0.0 if abs(tb - ta) < 1e-9 else (t - ta) / (tb - ta)
+            return _num(a.get("v"), default) + (_num(b.get("v"), default) - _num(a.get("v"), default)) * f
+    return default
+
+
+def _interp_color(points: list[dict[str, Any]], t: float, default: str = "#000000") -> str:
+    if not points:
+        return default
+    pts = sorted(points, key=lambda p: _num(p.get("t")))
+    if t <= _num(pts[0].get("t")):
+        return str(pts[0].get("color", default))
+    if t >= _num(pts[-1].get("t")):
+        return str(pts[-1].get("color", default))
+    for a, b in zip(pts, pts[1:]):
+        ta, tb = _num(a.get("t")), _num(b.get("t"))
+        if ta <= t <= tb:
+            f = 0.0 if abs(tb - ta) < 1e-9 else (t - ta) / (tb - ta)
+            try:
+                ca, cb = [int(str(a.get("color", default))[i:i + 2], 16) for i in (1, 3, 5)], [int(str(b.get("color", default))[i:i + 2], 16) for i in (1, 3, 5)]
+                vals = [round(x + (y - x) * f) for x, y in zip(ca, cb)]
+                return "#%02x%02x%02x" % tuple(vals)
+            except Exception:
+                return default
+    return default
+
+
 def _font_axes(font: Any) -> list[dict[str, Any]]:
-    """Return a plain-Python snapshot of the current font's design axes."""
-    result: list[dict[str, Any]] = []
+    axes = []
     for axis in list(_read(font, "axes", []) or []):
         tag = str(_read(axis, "tag", "") or "").strip()
         if not tag:
             continue
         name = str(_read(axis, "name", tag) or tag)
-        minimum = _as_float(_read(axis, "minimal", 0.0))
-        default = _as_float(_read(axis, "default", minimum), minimum)
-        maximum = _as_float(_read(axis, "maximum", default), default)
+        minimum = _num(_read(axis, "minimal", _read(axis, "minValue", 0.0)))
+        default = _num(_read(axis, "default", _read(axis, "defaultValue", minimum)), minimum)
+        maximum = _num(_read(axis, "maximum", _read(axis, "maxValue", default)), default)
         if maximum < minimum:
             minimum, maximum = maximum, minimum
-        default = min(max(default, minimum), maximum)
-        result.append(
-            {
-                "tag": tag,
-                "name": name,
-                "min": minimum,
-                "default": default,
-                "max": maximum,
-            }
-        )
-    return result
+        default = _clamp(default, minimum, maximum)
+        short = str(_read(axis, "shortName", _read(axis, "short_name", "")) or "")
+        axes.append({"tag": tag, "short": short, "name": name, "min": minimum, "default": default, "max": maximum})
+    return axes
 
 
-def interpolate_keyframes(
-    keyframes: list[dict[str, Any]],
-    time_seconds: float,
-    defaults: dict[str, float],
-) -> dict[str, float]:
-    """Linearly interpolate axis values between sorted keyframes."""
-    if not keyframes:
-        return dict(defaults)
-
-    frames = sorted(keyframes, key=lambda item: _as_float(item.get("time", 0.0)))
-    t = _as_float(time_seconds)
-
-    if t <= _as_float(frames[0].get("time", 0.0)):
-        values = dict(defaults)
-        values.update(frames[0].get("axes", {}))
-        return {tag: _as_float(values.get(tag), default) for tag, default in defaults.items()}
-
-    if t >= _as_float(frames[-1].get("time", 0.0)):
-        values = dict(defaults)
-        values.update(frames[-1].get("axes", {}))
-        return {tag: _as_float(values.get(tag), default) for tag, default in defaults.items()}
-
-    left = frames[0]
-    right = frames[-1]
-    for index in range(len(frames) - 1):
-        if _as_float(frames[index].get("time", 0.0)) <= t <= _as_float(
-            frames[index + 1].get("time", 0.0)
-        ):
-            left, right = frames[index], frames[index + 1]
-            break
-
-    t0 = _as_float(left.get("time", 0.0))
-    t1 = _as_float(right.get("time", 0.0))
-    factor = 0.0 if abs(t1 - t0) < 1e-9 else (t - t0) / (t1 - t0)
-    left_values = dict(defaults)
-    left_values.update(left.get("axes", {}))
-    right_values = dict(defaults)
-    right_values.update(right.get("axes", {}))
-
-    output: dict[str, float] = {}
-    for tag, default in defaults.items():
-        a = _as_float(left_values.get(tag), default)
-        b = _as_float(right_values.get(tag), default)
-        output[tag] = a + (b - a) * factor
-    return output
+def _font_label(font: Any) -> str:
+    name = str(_read(font, "fontName", "Font") or "Font")
+    path = str(_read(font, "path", "") or "")
+    return name + (" — " + os.path.basename(path) if path else "")
 
 
-def _safe_file_dialog_path(result: Any) -> str:
-    """Normalize Qt/PythonQt file-dialog return values."""
-    if isinstance(result, (tuple, list)):
-        result = result[0] if result else ""
-    return str(result or "").strip()
+def _font_path(font: Any) -> str:
+    return str(_read(font, "path", "") or "")
 
 
-def _make_test_frame(width: int, height: int, frame_index: int, frame_count: int) -> bytes:
-    """Create an RGB test frame without Pillow or NumPy."""
-    data = bytearray(width * height * 3)
-    phase = int(255 * frame_index / max(1, frame_count - 1))
-    offset = 0
-    for y in range(height):
-        green = (y * 255) // max(1, height - 1)
-        for x in range(width):
-            red = (x * 255 // max(1, width - 1) + phase) & 255
-            blue = (phase * 2 + x // 2 + y // 2) & 255
-            data[offset] = red
-            data[offset + 1] = green
-            data[offset + 2] = blue
-            offset += 3
-    return bytes(data)
 
-
-def _probe_video_backend() -> dict[str, Any]:
-    """Find imageio-ffmpeg and ask its FFmpeg binary which encoders it has."""
+def _font_units_per_em(font: Any) -> float:
+    """Read unitsPerEm from the sfnt head table without changing FontLab state."""
+    path = _font_path(font)
+    if not path or not os.path.isfile(path):
+        return 1000.0
     try:
-        import imageio_ffmpeg
-    except Exception as error:
-        return {"available": False, "reason": "imageio-ffmpeg is not installed", "error": str(error)}
+        with open(path, "rb") as stream:
+            data = stream.read()
+        base = 0
+        if data[:4] == b"ttcf":
+            if len(data) < 16:
+                return 1000.0
+            base = struct.unpack_from(">I", data, 12)[0]
+        if len(data) < base + 12:
+            return 1000.0
+        count = struct.unpack_from(">H", data, base + 4)[0]
+        for i in range(count):
+            off = base + 12 + i * 16
+            if off + 16 > len(data):
+                break
+            tag = data[off:off + 4]
+            table_offset = struct.unpack_from(">I", data, off + 8)[0]
+            if tag == b"head" and table_offset + 20 <= len(data):
+                upm = struct.unpack_from(">H", data, table_offset + 18)[0]
+                return float(upm) if upm else 1000.0
+    except Exception:
+        pass
+    return 1000.0
 
-    try:
-        executable = imageio_ffmpeg.get_ffmpeg_exe()
-        version = imageio_ffmpeg.get_ffmpeg_version()
-        process = subprocess.run(
-            [executable, "-hide_banner", "-encoders"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            universal_newlines=True,
-            timeout=15,
-            check=False,
+def _new_layer(font: Any, index: int) -> dict[str, Any]:
+    axes = _font_axes(font) if font is not None else []
+    curves = {}
+    for axis in axes:
+        v = axis["default"]
+        curves[axis["tag"]] = [{"t": 0.0, "v": v}, {"t": 1.0, "v": v}]
+    return {
+        "name": "Слой %d" % (index + 1), "font": font, "font_path": _font_path(font),
+        "text": "Наберите свой текст.", "align": "center", "visible": True,
+        "position": {"x": 400.0, "y": 300.0},
+        "alpha": [{"t": 0.0, "v": 1.0}, {"t": 1.0, "v": 1.0}],
+        "size": [{"t": 0.0, "v": 50.0}, {"t": 1.0, "v": 50.0}],
+        "color": [{"t": 0.0, "color": "#202020"}, {"t": 1.0, "color": "#202020"}],
+        "x_offset": [{"t": 0.0, "v": 0.0}, {"t": 1.0, "v": 0.0}],
+        "y_offset": [{"t": 0.0, "v": 0.0}, {"t": 1.0, "v": 0.0}],
+        "axes": axes, "axis_curves": curves,
+    }
+
+
+class CurveEditor:
+    """Small interactive curve canvas. The caller owns the point list."""
+    def __init__(self, owner: Any, points: list[dict[str, Any]], kind: str,
+                 minimum: float, maximum: float, default: float,
+                 width: int = 348, height: int = 120) -> None:
+        self.owner, self.points, self.kind = owner, points, kind
+        self.minimum, self.maximum, self.default = minimum, maximum, default
+        self.width, self.height = width, height
+        class CurveWidget(owner.gui.QWidget):
+            def __init__(self, editor: Any) -> None:
+                owner.gui.QWidget.__init__(self)
+                self.editor = editor
+                self.setFixedSize(editor.width, editor.height)
+                self.setMouseTracking(True)
+            def paintEvent(self, event: Any) -> None:
+                self.editor._paint_event()
+            def mousePressEvent(self, event: Any) -> None:
+                self.editor._press_event(event)
+            def mouseMoveEvent(self, event: Any) -> None:
+                self.editor._move_event(event)
+            def mouseReleaseEvent(self, event: Any) -> None:
+                self.editor._release_event(event)
+            def mouseDoubleClickEvent(self, event: Any) -> None:
+                self.editor._double_click_event(event)
+        self.widget = CurveWidget(self)
+        self.selected: int | None = None
+        self.dragging = False
+
+    def _coords(self, point: dict[str, Any]) -> tuple[float, float]:
+        x = 8 + _num(point.get("t")) * (self.width - 16)
+        v = _num(point.get("v"), self.default)
+        norm = (v - self.minimum) / ((self.maximum - self.minimum) or 1.0)
+        y = 8 + (1.0 - norm) * (self.height - 16)
+        return x, y
+
+    def _value(self, x: float, y: float) -> dict[str, float]:
+        t = _clamp((x - 8) / (self.width - 16), 0.0, 1.0)
+        norm = _clamp(1.0 - (y - 8) / (self.height - 16), 0.0, 1.0)
+        return {"t": t, "v": self.minimum + norm * (self.maximum - self.minimum)}
+
+    def _press_event(self, ev: Any) -> None:
+        x, y = _num(_read(ev, "x")), _num(_read(ev, "y"))
+        hit = None
+        for i, point in enumerate(self.points):
+            px, py = self._coords(point)
+            if (px - x) ** 2 + (py - y) ** 2 <= 9 ** 2:
+                hit = i
+                break
+        if self.owner.delete_mode:
+            if hit is not None and hit not in (0, len(self.points) - 1):
+                self.points.pop(hit)
+                self._changed()
+            return
+        if hit is not None:
+            self.selected, self.dragging = hit, True
+        else:
+            value = self._value(x, y)
+            if any((self._coords(point)[0] - x) ** 2 + (self._coords(point)[1] - y) ** 2 < 18 ** 2 for point in self.points):
+                return
+            self.points.append(value)
+            self.points.sort(key=lambda point: _num(point.get("t")))
+            self.selected = min(range(len(self.points)), key=lambda i: abs(_num(self.points[i].get("t")) - value["t"]))
+            self.dragging = True
+            self._changed()
+
+    def _move_event(self, ev: Any) -> None:
+        if not self.dragging or self.selected is None or self.owner.delete_mode:
+            return
+        value = self._value(_num(_read(ev, "x")), _num(_read(ev, "y")))
+        if self.selected == 0:
+            value["t"] = 0.0
+        elif self.selected == len(self.points) - 1:
+            value["t"] = 1.0
+        self.points[self.selected].update(value)
+        self.points.sort(key=lambda point: _num(point.get("t")))
+        self.selected = min(range(len(self.points)), key=lambda i: abs(_num(self.points[i].get("t")) - value["t"]))
+        self._changed()
+
+    def _release_event(self, ev: Any) -> None:
+        self.dragging = False
+        self.owner.save_active_layer()
+
+    def _double_click_event(self, ev: Any) -> None:
+        if not self.points:
+            return
+        x, y = _num(_read(ev, "x")), _num(_read(ev, "y"))
+        index = min(range(len(self.points)), key=lambda i: (self._coords(self.points[i])[0] - x) ** 2 + (self._coords(self.points[i])[1] - y) ** 2)
+        current = _num(self.points[index].get("v"), self.default)
+        result = self.owner.gui.QInputDialog.getDouble(
+            self.owner.window, "Значение точки", "Значение:",
+            current, self.minimum, self.maximum, 3
         )
-        output = process.stdout or ""
-        encoders = set()
-        for line in output.splitlines():
-            parts = line.strip().split()
-            if len(parts) >= 2 and parts[0].startswith("V"):
-                encoders.add(parts[1])
-        return {
-            "available": process.returncode == 0,
-            "executable": executable,
-            "version": version,
-            "encoders": encoders,
-            "error": "" if process.returncode == 0 else output[-2000:],
-        }
-    except Exception as error:
-        return {"available": False, "reason": "FFmpeg probe failed", "error": str(error)}
+        if isinstance(result, (tuple, list)):
+            value, ok = result[0], bool(result[1]) if len(result) > 1 else False
+        else:
+            value, ok = result, True
+        if ok:
+            self.points[index]["v"] = _clamp(_num(value, current), self.minimum, self.maximum)
+            self.selected = index
+            self._changed()
+
+    def _changed(self) -> None:
+        self.paint()
+        self.owner.update_preview()
+        self.owner.save_active_layer()
+
+    def paint(self) -> None:
+        self.widget.update()
+
+    def _paint_event(self) -> None:
+        p = self.owner.gui.QPainter(self.widget)
+        c = self.owner.colors
+        p.fillRect(0, 0, self.width, self.height, self.owner.gui.QColor(c["panel2"]))
+        pen = self.owner.gui.QPen(self.owner.gui.QColor(c["grid"]))
+        pen.setWidth(1)
+        p.setPen(pen)
+        for i in range(5):
+            x = 8 + i * (self.width - 16) / 4
+            y = 8 + i * (self.height - 16) / 4
+            p.drawLine(int(x), 8, int(x), self.height - 8)
+            p.drawLine(8, int(y), self.width - 8, int(y))
+        p.setPen(self.owner.gui.QPen(self.owner.gui.QColor(c["curve"]), 2))
+        pts = sorted(self.points, key=lambda q: _num(q.get("t")))
+        for a, b in zip(pts, pts[1:]):
+            ax, ay = self._coords(a); bx, by = self._coords(b)
+            p.drawLine(int(ax), int(ay), int(bx), int(by))
+        for i, point in enumerate(pts):
+            x, y = self._coords(point)
+            p.setBrush(self.owner.gui.QBrush(self.owner.gui.QColor(c["point"])))
+            p.setPen(self.owner.gui.QPen(self.owner.gui.QColor(c["point_border"]), 2 if i == self.selected else 1))
+            p.drawEllipse(self.owner.core.QPointF(x, y), 5.0, 5.0)
+            p.setPen(self.owner.gui.QPen(self.owner.gui.QColor(c["muted"])))
+            label = ("%.0f%%" % (_num(point.get("v")) * 100.0)) if self.kind == "alpha" else ("%.0f" % _num(point.get("v")))
+            p.drawText(int(x - 18), int(y - 8), 36, 12, self.owner.core.Qt.AlignHCenter, label)
+        p.end()
+
+    def replace_points(self, points: list[dict[str, Any]]) -> None:
+        self.points = points
+        self.selected = None
+        self.paint()
 
 
-class NativeTextRenderer:
-    """A detached FontLab text block drawn into a VideoVar-owned QWidget."""
+class ColorCurveEditor:
+    def __init__(self, owner: Any, points: list[dict[str, Any]]) -> None:
+        self.owner, self.points = owner, points
+        class ColorWidget(owner.gui.QWidget):
+            def __init__(self, editor: Any) -> None:
+                owner.gui.QWidget.__init__(self)
+                self.editor = editor
+                self.setFixedSize(348, 48)
+                self.setMouseTracking(True)
+            def paintEvent(self, event: Any) -> None:
+                self.editor._paint_event()
+            def mousePressEvent(self, event: Any) -> None:
+                self.editor._press(event)
+            def mouseDoubleClickEvent(self, event: Any) -> None:
+                self.editor._double(event)
+        self.widget = ColorWidget(self)
+        self.selected = 0
 
-    def __init__(self, font: Any, viewport: Any, qt_core: Any) -> None:
-        import fontlab as fl
+    def paint(self) -> None:
+        self.widget.update()
 
-        self.core = qt_core
-        self.viewport = viewport
-        self.canvas = None
-        self.block = None
-        self._initialized = False
+    def _paint_event(self) -> None:
+        p = self.owner.gui.QPainter(self.widget)
+        p.fillRect(0, 0, 348, 48, self.owner.gui.QColor(self.owner.colors["panel2"]))
+        pts = sorted(self.points, key=lambda q: _num(q.get("t")))
+        grad = self.owner.gui.QLinearGradient(8, 0, 340, 0)
+        if pts:
+            for q in pts:
+                grad.setColorAt(_clamp(_num(q.get("t")), 0, 1), self.owner.gui.QColor(str(q.get("color", "#000000"))))
+        else:
+            grad.setColorAt(0, self.owner.gui.QColor("#202020")); grad.setColorAt(1, self.owner.gui.QColor("#202020"))
+        p.setPen(self.owner.gui.QPen(self.owner.gui.QColor(self.owner.colors["border"])))
+        p.setBrush(self.owner.gui.QBrush(grad))
+        p.drawRoundedRect(8, 13, 332, 14, 3, 3)
+        for i, q in enumerate(pts):
+            x = 8 + _num(q.get("t")) * 332
+            p.setBrush(self.owner.gui.QBrush(self.owner.gui.QColor(str(q.get("color", "#000000")))))
+            p.setPen(self.owner.gui.QPen(self.owner.gui.QColor(self.owner.colors["text"] if i == self.selected else self.owner.colors["border"]), 2 if i == self.selected else 1))
+            p.drawEllipse(self.owner.core.QPointF(x, 20), 6, 6)
+        p.end()
 
+    def _press(self, ev: Any) -> None:
+        x = _num(_read(ev, "x"))
+        idx = None
+        for i, q in enumerate(self.points):
+            px = 8 + _num(q.get("t")) * 332
+            if abs(px - x) <= 10:
+                idx = i; break
+        if self.owner.delete_mode:
+            if idx is not None and idx not in (0, len(self.points) - 1):
+                self.points.pop(idx); self.selected = 0
+                self.paint(); self.owner.update_preview(); self.owner.save_active_layer()
+            return
+        if idx is None:
+            t = _clamp((x - 8) / 332, 0, 1)
+            color = _interp_color(self.points, t)
+            self.points.append({"t": t, "color": color})
+            self.points.sort(key=lambda q: _num(q.get("t")))
+            idx = min(range(len(self.points)), key=lambda i: abs(_num(self.points[i].get("t")) - t))
+        self.selected = idx
+        self.paint()
+        self.owner._select_curve_color(str(self.points[idx].get("color", "#000000")))
+        self.owner.update_preview(); self.owner.save_active_layer()
+
+    def _double(self, ev: Any) -> None:
+        if not self.points: return
+        x = _num(_read(ev, "x"))
+        self.selected = min(range(len(self.points)), key=lambda i: abs(8 + _num(self.points[i].get("t")) * 332 - x))
+        color = self.owner.gui.QColorDialog.getColor(self.owner.gui.QColor(str(self.points[self.selected].get("color", "#000000"))), self.owner.window, "Цвет точки")
+        if color.isValid():
+            self.points[self.selected]["color"] = color.name()
+            self.paint(); self.owner._select_curve_color(color.name()); self.owner.update_preview(); self.owner.save_active_layer()
+
+
+class PreviewWidget:
+    def __init__(self, owner: Any) -> None:
+        self.owner = owner
+        class PreviewArea(owner.gui.QWidget):
+            def __init__(self, preview: Any) -> None:
+                owner.gui.QWidget.__init__(self)
+                self.preview = preview
+                self.setMinimumSize(480, 320)
+                self.setMouseTracking(True)
+            def paintEvent(self, event: Any) -> None:
+                self.preview._paint_event()
+            def mousePressEvent(self, event: Any) -> None:
+                self.preview._press(event)
+            def mouseMoveEvent(self, event: Any) -> None:
+                self.preview._move(event)
+            def mouseReleaseEvent(self, event: Any) -> None:
+                self.preview._release(event)
+        self.widget = PreviewArea(self)
+        self.dragging = False
+        self.drag_offset = (0.0, 0.0)
+
+    def _screen_to_canvas(self, x: float, y: float) -> tuple[float, float]:
+        width, height = self.owner.recording_width, self.owner.recording_height
+        widget_w = _num(_read(self.widget, "width", 1), 1)
+        widget_h = _num(_read(self.widget, "height", 1), 1)
+        pad = 20
+        fit = min(max(1, widget_w - pad * 2 - 20) / max(1, width),
+                  max(1, widget_h - pad * 2 - 20) / max(1, height), 1.0)
+        left = (widget_w - width * fit) / 2.0 + 20
+        top = (widget_h - height * fit) / 2.0 + 20
+        return ((x - left) / fit, (y - top) / fit)
+
+    def _press(self, ev: Any) -> None:
+        layer = self.owner.active_layer()
+        if layer is None: return
+        x, y = self._screen_to_canvas(_num(_read(ev, "x")), _num(_read(ev, "y")))
+        self.dragging = True
+        self.drag_offset = (x - _num(layer["position"].get("x")), y - _num(layer["position"].get("y")))
+
+    def _move(self, ev: Any) -> None:
+        if not self.dragging: return
+        layer = self.owner.active_layer()
+        if layer is None: return
+        x, y = self._screen_to_canvas(_num(_read(ev, "x")), _num(_read(ev, "y")))
+        layer["position"]["x"] = x - self.drag_offset[0]
+        layer["position"]["y"] = y - self.drag_offset[1]
+        self.owner.update_preview()
+
+    def _release(self, ev: Any) -> None:
+        self.dragging = False
+        self.owner.save_active_layer()
+
+    def _draw_glyph_line(self, painter: Any, layer: dict[str, Any], text: str,
+                         baseline_x: float, baseline_y: float, size: float,
+                         color: str, axis_values: dict[str, float]) -> None:
+        font = layer.get("font")
+        if font is None:
+            return
         try:
+            import fontlab as fl
             package = fl.flPackage(font)
-            self.canvas = fl.flCanvas.createInstance()
-            self.canvas.viewPort = viewport
-
-            self.block = fl.flTextBlock.createInstance()
-            self.block.init(self.canvas)
-            self._initialized = True
-            self.block.package = package
-            self.block.fontSize = 76
-            self.block.setShowCursor(False)
-            self.block.setShowNodes(False)
-            self.block.locked = True
-            self.block.setLayoutProcessing(True)
-            self.block.setKerningProcessing(True)
-            self.block.setMarksProcessing(True)
         except Exception:
-            self.close()
-            raise
-
-    def set_text(self, text: str) -> tuple[int, int]:
-        """Replace the native text block's symbol sequence and re-layout it."""
-        if self.block is None:
-            raise RuntimeError("The native text block has been released.")
-
-        symbols = self.block.symbolList()
-        symbols.setString(str(text or ""), True)
-        self.block.reformat()
-
-        characters = int(_as_float(_read(self.block, "charsCount", 0)))
-        glyphs = int(_as_float(_read(self.block, "glyphsCount", 0)))
-        if text and characters <= 0:
-            raise RuntimeError(
-                "FontLab did not accept the text through flTextBlock.symbolList()."
-            )
-        if glyphs > 0:
-            self.fit_to_viewport()
-        return characters, glyphs
-
-    def fit_to_viewport(self) -> None:
-        """Fit the current native text bounds into the embedded viewport."""
-        if self.block is None or self.canvas is None:
             return
-        if int(_as_float(_read(self.block, "glyphsCount", 0))) <= 0:
-            return
-        bounds = self.block.glyphsBoundsOnCanvas(self.block.editMode)
-        if bounds is not None:
-            self.canvas.zoomTo(bounds.adjusted(-16.0, -16.0, 16.0, 16.0))
-
-    def paint(self, painter: Any) -> None:
-        """Draw with FontLab's own layout engine into the supplied QPainter."""
-        if self.block is None or self.canvas is None:
-            return
-        width = max(1.0, _as_float(_read(self.viewport, "width", 1)))
-        height = max(1.0, _as_float(_read(self.viewport, "height", 1)))
-        rect = self.core.QRectF(0.0, 0.0, width, height)
-        self.block.drawContent(painter, self.canvas, rect)
-
-    def close(self) -> None:
-        """Detach native objects before their QWidget viewport is destroyed."""
-        block, canvas = self.block, self.canvas
-        self.block = None
-        self.canvas = None
-        if block is not None and self._initialized:
+        axis_location = {}
+        for axis in layer.get("axes", []):
+            tag = axis.get("tag")
+            if not tag: continue
+            # FontLab's flLocation expects the axis short name (e.g. 'wt'),
+            # while project curves are keyed by the OpenType tag (e.g. 'wght').
+            short = str(axis.get("short", "") or "")
+            axis_location[short or tag] = _num(axis_values.get(tag), _num(axis.get("default")))
+        try:
+            location = fl.flLocation(axis_location) if axis_location else package.location()
+        except Exception:
+            location = package.location()
+        glyph_records = []
+        for char in text:
+            cp = ord(char)
             try:
-                block.removedFromCanvas()
+                glyph = package.findUnicode(cp)
             except Exception:
-                pass
-        self._initialized = False
-        if canvas is not None:
+                glyph = None
+            if glyph is None:
+                glyph_records.append((None, None, char))
+                continue
+            glyph_layer = None
             try:
-                canvas.viewPort = None
+                glyph_layer = glyph.interpolateInstance(location, True)
             except Exception:
-                pass
-        self.viewport = None
+                glyph_layer = _read(glyph, "activeLayer", _read(glyph, "bodyLayer", None))
+            glyph_records.append((glyph, glyph_layer, char))
+        upm = _font_units_per_em(font)
+        scale = size / max(upm, 1.0)
+        # Recompute widths using the resolved UPM.
+        widths = []
+        total = 0.0
+        for glyph, glyph_layer, char in glyph_records:
+            if glyph is None:
+                advance = (upm * (0.32 if char.isspace() else 0.55))
+            else:
+                advance = _num(_read(glyph_layer, "advanceWidth", _read(glyph, "advanceWidth", upm * 0.5)), upm * 0.5)
+            widths.append((glyph, glyph_layer, char, total, advance))
+            total += advance * scale
+        align = layer.get("align", "center")
+        line_x = baseline_x - (total / 2.0 if align == "center" else total if align == "right" else 0.0)
+        painter.save()
+        painter.setPen(self.owner.gui.QPen(self.owner.gui.QColor(color)))
+        for glyph, glyph_layer, char, advance_pos, advance in widths:
+            if glyph_layer is not None:
+                try:
+                    contours = list(glyph_layer.getContours())
+                except Exception:
+                    contours = []
+                for contour in contours:
+                    try:
+                        path = contour.path()
+                        painter.save()
+                        painter.translate(line_x + advance_pos * scale, baseline_y)
+                        painter.scale(scale, -scale)
+                        painter.drawPath(path)
+                        painter.restore()
+                    except Exception:
+                        continue
+        painter.restore()
+
+    def paint(self) -> None:
+        self.widget.update()
+
+    def _paint_event(self) -> None:
+        owner = self.owner
+        p = owner.gui.QPainter(self.widget)
+        p.setRenderHint(owner.gui.QPainter.Antialiasing, True)
+        p.fillRect(self.widget.rect, owner.gui.QColor(owner.colors["panel2"]))
+        pad = 20
+        width = owner.recording_width
+        height = owner.recording_height
+        available_w = max(1, _num(_read(self.widget, "width", 1)) - pad * 2 - 20)
+        available_h = max(1, _num(_read(self.widget, "height", 1)) - pad * 2 - 20)
+        fit = min(available_w / max(1, width), available_h / max(1, height), 1.0)
+        view_w, view_h = width * fit, height * fit
+        left = (_num(_read(self.widget, "width", 1)) - view_w) / 2.0 + 20
+        top = (_num(_read(self.widget, "height", 1)) - view_h) / 2.0 + 20
+        frame = owner.core.QRectF(left, top, view_w, view_h)
+        p.fillRect(frame, owner.gui.QColor(owner.bg_color))
+        p.setPen(owner.gui.QPen(owner.gui.QColor(owner.colors["border"]), 1))
+        p.drawRect(frame)
+        p.save()
+        p.setClipRect(frame)
+        p.translate(left, top)
+        p.scale(fit, fit)
+        if owner.bg_image is not None and not owner.bg_image.isNull():
+            p.drawImage(owner.core.QRectF(0, 0, width, height), owner.bg_image)
+        rel_t = owner.current_time / max(0.001, owner.duration)
+        for layer in owner.layers:
+            if not layer.get("visible", True) or layer.get("font") is None:
+                continue
+            alpha = _interp(layer.get("alpha", []), rel_t, 1.0)
+            size = _interp(layer.get("size", []), rel_t, 50.0)
+            color = _interp_color(layer.get("color", []), rel_t)
+            x = _num(layer["position"].get("x"), width / 2) + _interp(layer.get("x_offset", []), rel_t, 0.0)
+            y = _num(layer["position"].get("y"), height / 2) - _interp(layer.get("y_offset", []), rel_t, 0.0)
+            axes = {a["tag"]: _interp(layer.get("axis_curves", {}).get(a["tag"], []), rel_t, a["default"]) for a in layer.get("axes", [])}
+            p.save()
+            p.setOpacity(_clamp(alpha, 0.0, 1.0))
+            lines = str(layer.get("text", "")).split("\n")
+            line_height = size * 1.2
+            first_y = y - (len(lines) - 1) * line_height / 2.0
+            for i, line in enumerate(lines):
+                self._draw_glyph_line(p, layer, line, x, first_y + i * line_height, size, color, axes)
+            p.restore()
+        p.restore()
+        # rulers around the frame
+        p.setPen(owner.gui.QPen(owner.gui.QColor(owner.colors["muted"])))
+        for x in range(0, width + 1, 100):
+            xx = left + x * fit
+            p.drawLine(int(xx), int(top - 9), int(xx), int(top - 2))
+            p.drawText(int(xx + 2), int(top - 11), str(x))
+        for y in range(0, height + 1, 100):
+            yy = top + y * fit
+            p.drawLine(int(left - 9), int(yy), int(left - 2), int(yy))
+            p.drawText(int(left - 20), int(yy + 4), str(y))
+        p.end()
 
 
 class VideoVarWindow:
-    """Modeless PythonQt window. FontLab owns the QApplication and event loop."""
-
-    def __init__(self, font: Any, qt_core: Any, qt_gui: Any) -> None:
-        self.core = qt_core
-        self.gui = qt_gui
+    def __init__(self, font: Any, core: Any, gui: Any) -> None:
+        self.core, self.gui = core, gui
         self.font = font
-        self.font_name = str(_read(font, "fontName", "Current Font") or "Current Font")
-        self.axes = _font_axes(font)
-        self.defaults = {axis["tag"]: axis["default"] for axis in self.axes}
-        self.keyframes: list[dict[str, Any]] = []
-        self.axis_boxes: dict[str, Any] = {}
-        self._updating_controls = False
-        self._backend_info: dict[str, Any] = {}
-        self._native_renderer: NativeTextRenderer | None = None
-        self._native_preview_paint_error: Exception | None = None
+        self.fonts = []
+        self.dark = False
+        self.colors = dict(LIGHT)
+        self.delete_mode = False
+        self.layers: list[dict[str, Any]] = []
+        self.active_index = 0
+        self.bg_color = "#ffffff"
+        self.bg_image = None
+        self.bg_image_path = ""
+        self.recording_width, self.recording_height = 800, 600
+        self.fps, self.duration, self.current_time = 30, 5.0, 0.0
+        self.playing = False
+        self._timer = self.core.QTimer()
+        self._timer.timeout.connect(self._tick)
+        self.window = gui.QDialog(None, core.Qt.Window)
+        self.window.setWindowTitle("VideoVar — FontLab 9")
+        self.window.setAttribute(core.Qt.WA_DeleteOnClose, True)
+        self.window.setAttribute(core.Qt.WA_QuitOnClose, False)
+        self.window.resize(1480, 920)
+        self.window.setMinimumSize(1080, 700)
+        self._build_ui()
+        self._refresh_font_list()
+        if font is not None:
+            self.layers.append(_new_layer(font, 0))
+        self._render_layers()
+        self._load_layer_controls()
+        self._update_theme()
+        self.update_preview()
+        self.window.finished.connect(lambda *a: self._stop())
 
-        self.window = qt_gui.QDialog(None, qt_core.Qt.Window)
-        self.window.setWindowTitle(f"{APP_TITLE} — FontLab 9")
-        self.window.setAttribute(qt_core.Qt.WA_DeleteOnClose, True)
-        self.window.setAttribute(qt_core.Qt.WA_QuitOnClose, False)
-        self.window.resize(720, 720)
+    def _label(self, text: str) -> Any:
+        w = self.gui.QLabel(text)
+        w.setWordWrap(True)
+        return w
 
-        root = qt_gui.QVBoxLayout(self.window)
+    def _group(self, title: str, parent_layout: Any) -> tuple[Any, Any]:
+        box = self.gui.QGroupBox(title)
+        layout = self.gui.QVBoxLayout(box)
+        layout.setContentsMargins(10, 12, 10, 10)
+        layout.setSpacing(7)
+        parent_layout.addWidget(box)
+        return box, layout
 
-        heading = qt_gui.QLabel(f"<b>{APP_TITLE}</b> <span style='color:#888'>v{APP_VERSION}</span>")
-        root.addWidget(heading)
-        self.font_label = qt_gui.QLabel(f"Font: {self.font_name}")
-        self.font_label.setWordWrap(True)
-        root.addWidget(self.font_label)
+    def _button(self, text: str, fn: Callable[..., Any], parent: Any = None) -> Any:
+        b = self.gui.QPushButton(text, parent)
+        b.clicked.connect(lambda *a: fn())
+        return b
 
-        self.notice_label = qt_gui.QLabel(
-            "Preview stage: axis animation and project data. The source font is not modified."
-        )
-        self.notice_label.setWordWrap(True)
-        root.addWidget(self.notice_label)
+    def _spin(self, value: float, low: float, high: float, decimals: int = 0, step: float = 1) -> Any:
+        if decimals:
+            w = self.gui.QDoubleSpinBox()
+            w.setDecimals(decimals)
+        else:
+            w = self.gui.QSpinBox()
+        w.setRange(low, high); w.setValue(value); w.setSingleStep(step)
+        return w
 
-        text_group = qt_gui.QGroupBox("Text")
-        text_layout = qt_gui.QVBoxLayout(text_group)
-        self.text_edit = qt_gui.QPlainTextEdit()
-        self.text_edit.setPlainText("VideoVar")
-        self.text_edit.setMaximumHeight(72)
-        text_layout.addWidget(self.text_edit)
-        root.addWidget(text_group)
+    def _build_ui(self) -> None:
+        root = self.gui.QHBoxLayout(self.window)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(12)
+        # Left side: toolbar, timeline and recording canvas.
+        left = self.gui.QWidget()
+        left_layout = self.gui.QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(8)
+        toolbar = self.gui.QHBoxLayout()
+        self.play_button = self.gui.QPushButton("Воспроизвести")
+        self.record_button = self.gui.QPushButton("Запись видео (WebM)")
+        toolbar.addWidget(self.play_button); toolbar.addWidget(self.record_button)
+        toolbar.addStretch(1)
+        self.time_label = self._label("0.00 с")
+        toolbar.addWidget(self.time_label)
+        left_layout.addLayout(toolbar)
+        self.time_slider = self.gui.QSlider(self.core.Qt.Horizontal)
+        self.time_slider.setRange(0, 1000)
+        self.time_slider.setValue(0)
+        left_layout.addWidget(self.time_slider)
+        self.preview = PreviewWidget(self)
+        left_layout.addWidget(self.preview.widget, 1)
+        self.progress = self.gui.QProgressBar()
+        self.progress.setVisible(False)
+        left_layout.addWidget(self.progress)
+        root.addWidget(left, 1)
+        # Right side: same control groups and order as videovar.html.
+        scroll = self.gui.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumWidth(430); scroll.setMaximumWidth(470)
+        panel = self.gui.QWidget()
+        self.panel_layout = self.gui.QVBoxLayout(panel)
+        self.panel_layout.setContentsMargins(2, 2, 2, 2)
+        self.panel_layout.setSpacing(9)
+        scroll.setWidget(panel)
+        root.addWidget(scroll)
 
-        axis_group = qt_gui.QGroupBox("Variable font axes")
-        axis_group_layout = qt_gui.QVBoxLayout(axis_group)
-        self.axis_scroll = qt_gui.QScrollArea()
-        self.axis_scroll.setWidgetResizable(True)
-        axis_content = qt_gui.QWidget()
-        self.axis_layout = qt_gui.QGridLayout(axis_content)
-        self.axis_layout.setColumnStretch(1, 1)
-        self.axis_scroll.setWidget(axis_content)
-        axis_group_layout.addWidget(self.axis_scroll)
-        root.addWidget(axis_group, 2)
-        self._build_axis_controls()
+        _, layer_layout = self._group("Слои", self.panel_layout)
+        self.layers_host = self.gui.QWidget()
+        self.layers_layout = self.gui.QVBoxLayout(self.layers_host)
+        self.layers_layout.setContentsMargins(0, 0, 0, 0); self.layers_layout.setSpacing(4)
+        layer_layout.addWidget(self.layers_host)
+        layer_layout.addWidget(self._button("+ Добавить слой", self.add_layer))
 
-        settings_group = qt_gui.QGroupBox("Animation settings")
-        settings_layout = qt_gui.QGridLayout(settings_group)
-        self.duration_spin = self._double_spin(0.1, 600.0, 5.0, 2)
-        self.fps_spin = self._int_spin(1, 120, 30)
-        self.width_spin = self._int_spin(64, 8192, 800)
-        self.height_spin = self._int_spin(64, 8192, 600)
-        self.time_spin = self._double_spin(0.0, 600.0, 0.0, 3)
-        settings_layout.addWidget(qt_gui.QLabel("Duration (s)"), 0, 0)
-        settings_layout.addWidget(self.duration_spin, 0, 1)
-        settings_layout.addWidget(qt_gui.QLabel("FPS"), 0, 2)
-        settings_layout.addWidget(self.fps_spin, 0, 3)
-        settings_layout.addWidget(qt_gui.QLabel("Width"), 1, 0)
-        settings_layout.addWidget(self.width_spin, 1, 1)
-        settings_layout.addWidget(qt_gui.QLabel("Height"), 1, 2)
-        settings_layout.addWidget(self.height_spin, 1, 3)
-        settings_layout.addWidget(qt_gui.QLabel("Time (s)"), 2, 0)
-        settings_layout.addWidget(self.time_spin, 2, 1)
-        root.addWidget(settings_group)
+        _, text_layout = self._group("Текст", self.panel_layout)
+        self.font_button = self._button("Выбрать шрифт для активного слоя", self.choose_layer_font)
+        text_layout.addWidget(self.font_button)
+        self.font_name_label = self._label("Шрифт не выбран")
+        text_layout.addWidget(self.font_name_label)
+        self.text_edit = self.gui.QPlainTextEdit()
+        self.text_edit.setPlainText("Наберите свой текст.")
+        self.text_edit.setMaximumHeight(76)
+        text_layout.addWidget(self._label("Текст для анимации:")); text_layout.addWidget(self.text_edit)
+        align_row = self.gui.QHBoxLayout()
+        self.align_buttons = {}
+        for key, caption in (("left", "Слева"), ("center", "По центру"), ("right", "Справа")):
+            b = self.gui.QPushButton(caption); b.setCheckable(True)
+            b.clicked.connect(lambda checked=False, k=key: self.set_alignment(k))
+            self.align_buttons[key] = b; align_row.addWidget(b)
+        text_layout.addLayout(align_row)
+        bg_row = self.gui.QHBoxLayout()
+        self.bg_button = self._button("Цвет фона…", self.choose_bg_color)
+        self.bg_image_button = self._button("Фоновое изображение…", self.choose_bg_image)
+        self.bg_remove_button = self._button("Удалить фон", self.remove_bg_image)
+        bg_row.addWidget(self.bg_button); bg_row.addWidget(self.bg_image_button); bg_row.addWidget(self.bg_remove_button)
+        text_layout.addLayout(bg_row)
 
-        key_group = qt_gui.QGroupBox("Keyframes")
-        key_layout = qt_gui.QVBoxLayout(key_group)
-        self.key_list = qt_gui.QListWidget()
-        self.key_list.setMaximumHeight(130)
-        key_layout.addWidget(self.key_list)
-        key_buttons = qt_gui.QHBoxLayout()
-        self.add_key_button = qt_gui.QPushButton("Add / Update keyframe")
-        self.add_key_button.setEnabled(bool(self.axes))
-        self.delete_key_button = qt_gui.QPushButton("Delete selected")
-        key_buttons.addWidget(self.add_key_button)
-        key_buttons.addWidget(self.delete_key_button)
-        key_layout.addLayout(key_buttons)
-        root.addWidget(key_group)
+        _, mode_layout = self._group("Режим работы с точками", self.panel_layout)
+        self.delete_checkbox = self.gui.QCheckBox("Удаление (выключено — добавление и редактирование)")
+        self.delete_checkbox.stateChanged.connect(self._delete_mode_changed)
+        mode_layout.addWidget(self.delete_checkbox)
 
-        preview_group = qt_gui.QGroupBox("FontLab native text preview")
-        preview_layout = qt_gui.QVBoxLayout(preview_group)
-        owner = self
+        _, alpha_layout = self._group("Прозрачность слоя", self.panel_layout)
+        self.alpha_curve = None; self.alpha_host = self.gui.QWidget(); self.alpha_layout = self.gui.QVBoxLayout(self.alpha_host)
+        self.alpha_layout.setContentsMargins(0,0,0,0); alpha_layout.addWidget(self.alpha_host)
 
-        class NativePreviewArea(qt_gui.QWidget):
-            def __init__(self, parent: Any = None) -> None:
-                qt_gui.QWidget.__init__(self, parent)
-                self.setMinimumHeight(190)
+        _, color_layout = self._group("Цвет текста", self.panel_layout)
+        self.color_curve = None; self.color_host = self.gui.QWidget(); self.color_layout = self.gui.QVBoxLayout(self.color_host)
+        self.color_layout.setContentsMargins(0,0,0,0); color_layout.addWidget(self.color_host)
+        color_pick_row = self.gui.QHBoxLayout()
+        self.selected_color_button = self._button("Цвет активной точки…", self.choose_curve_color)
+        color_pick_row.addWidget(self.selected_color_button); color_layout.addLayout(color_pick_row)
 
-            def resizeEvent(self, event: Any) -> None:
-                owner._fit_native_preview()
+        _, size_layout = self._group("Размер шрифта", self.panel_layout)
+        self.size_host = self.gui.QWidget(); self.size_layout = self.gui.QVBoxLayout(self.size_host); self.size_layout.setContentsMargins(0,0,0,0)
+        size_layout.addWidget(self.size_host)
 
-            def paintEvent(self, event: Any) -> None:
-                painter = qt_gui.QPainter(self)
-                try:
-                    rect = _read(self, "rect")
-                    painter.fillRect(rect, qt_gui.QColor("#ffffff"))
-                    renderer = owner._native_renderer
-                    if renderer is None:
-                        painter.setPen(qt_gui.QColor("#777777"))
-                        painter.drawText(
-                            rect,
-                            qt_core.Qt.AlignCenter,
-                            "Run the native rendering test to preview this font.",
-                        )
-                    else:
-                        renderer.paint(painter)
-                except Exception as error:
-                    owner._native_preview_paint_error = error
-                finally:
-                    painter.end()
+        _, position_layout = self._group("Анимация позиции текста", self.panel_layout)
+        self.x_host = self.gui.QWidget(); self.x_layout = self.gui.QVBoxLayout(self.x_host); self.x_layout.setContentsMargins(0,0,0,0)
+        self.y_host = self.gui.QWidget(); self.y_layout = self.gui.QVBoxLayout(self.y_host); self.y_layout.setContentsMargins(0,0,0,0)
+        position_layout.addWidget(self._label("Горизонтальное смещение (px)")); position_layout.addWidget(self.x_host)
+        position_layout.addWidget(self._label("Вертикальное смещение (px)")); position_layout.addWidget(self.y_host)
 
-        self.native_preview_area = NativePreviewArea(preview_group)
-        preview_layout.addWidget(self.native_preview_area)
-        self.native_preview_status = qt_gui.QLabel(
-            "Native renderer not initialized. It will use a detached canvas inside this window."
-        )
-        self.native_preview_status.setWordWrap(True)
-        preview_layout.addWidget(self.native_preview_status)
+        _, axes_layout = self._group("Оси вариаций", self.panel_layout)
+        self.axes_host = self.gui.QWidget(); self.axes_layout = self.gui.QVBoxLayout(self.axes_host); self.axes_layout.setContentsMargins(0,0,0,0)
+        axes_layout.addWidget(self.axes_host)
 
-        preview_buttons = qt_gui.QHBoxLayout()
-        self.test_native_preview_button = qt_gui.QPushButton("Test native renderer")
-        preview_buttons.addWidget(self.test_native_preview_button)
-        preview_buttons.addStretch(1)
-        preview_layout.addLayout(preview_buttons)
+        _, settings_layout = self._group("Настройки записи", self.panel_layout)
+        row = self.gui.QGridLayout()
+        self.width_spin = self._spin(800, 100, 4000); self.height_spin = self._spin(600, 100, 4000)
+        self.fps_spin = self._spin(30, 1, 90); self.duration_spin = self._spin(5, 1, 7200)
+        for r, (label, widget) in enumerate((("Ширина кадра", self.width_spin), ("Высота кадра", self.height_spin), ("Кадров в секунду", self.fps_spin), ("Длительность (сек.)", self.duration_spin))):
+            row.addWidget(self._label(label), r // 2, (r % 2) * 2)
+            row.addWidget(widget, r // 2, (r % 2) * 2 + 1)
+        settings_layout.addLayout(row)
+        settings_layout.addWidget(self._button("Установить размер области записи", self.apply_video_size))
 
-        self.preview_label = qt_gui.QLabel("")
-        self.preview_label.setWordWrap(True)
-        preview_layout.addWidget(self.preview_label)
-        root.addWidget(preview_group, 1)
+        _, project_layout = self._group("Управление проектом", self.panel_layout)
+        project_layout.addWidget(self._button("Новый проект", self.new_project))
+        project_layout.addWidget(self._button("Сохранить проект", self.save_project))
+        project_layout.addWidget(self._button("Загрузить проект", self.load_project))
+        footer = self.gui.QHBoxLayout()
+        self.theme_button = self.gui.QPushButton("Сменить тему")
+        self.theme_button.clicked.connect(self.toggle_theme)
+        self.status_label = self._label("Готово")
+        footer.addWidget(self.theme_button); footer.addStretch(1); footer.addWidget(self.status_label)
+        self.panel_layout.addLayout(footer)
+        self.panel_layout.addStretch(1)
 
-        project_buttons = qt_gui.QHBoxLayout()
-        self.save_project_button = qt_gui.QPushButton("Save project…")
-        self.load_project_button = qt_gui.QPushButton("Open project…")
-        self.refresh_font_button = qt_gui.QPushButton("Refresh font axes")
-        project_buttons.addWidget(self.save_project_button)
-        project_buttons.addWidget(self.load_project_button)
-        project_buttons.addWidget(self.refresh_font_button)
-        root.addLayout(project_buttons)
-
-        backend_group = qt_gui.QGroupBox("Video export backend test")
-        backend_layout = qt_gui.QVBoxLayout(backend_group)
-        self.backend_label = qt_gui.QLabel("Checking imageio-ffmpeg…")
-        self.backend_label.setWordWrap(True)
-        backend_layout.addWidget(self.backend_label)
-        backend_controls = qt_gui.QHBoxLayout()
-        self.format_combo = qt_gui.QComboBox()
-        self.format_combo.addItem("WebM / VP9", "webm")
-        self.format_combo.addItem("MP4 / H.264", "mp4")
-        self.test_export_button = qt_gui.QPushButton("Create test video…")
-        backend_controls.addWidget(self.format_combo)
-        backend_controls.addWidget(self.test_export_button)
-        backend_layout.addLayout(backend_controls)
-        root.addWidget(backend_group)
-
-        self.status_label = qt_gui.QLabel("Ready")
-        self.status_label.setWordWrap(True)
-        root.addWidget(self.status_label)
-
-        close_button = qt_gui.QPushButton("Close")
-        close_row = qt_gui.QHBoxLayout()
-        close_row.addStretch(1)
-        close_row.addWidget(close_button)
-        root.addLayout(close_row)
-
+        self.text_edit.textChanged.connect(self._text_changed)
+        self.time_slider.valueChanged.connect(self._time_slider_changed)
+        self.play_button.clicked.connect(self.toggle_play)
+        self.record_button.clicked.connect(self.export_video)
         self.duration_spin.valueChanged.connect(self._duration_changed)
-        self.time_spin.valueChanged.connect(self._time_changed)
-        self.add_key_button.clicked.connect(lambda *args: self.add_keyframe())
-        self.delete_key_button.clicked.connect(lambda *args: self.delete_selected_keyframe())
-        self.key_list.itemDoubleClicked.connect(lambda item: self._select_keyframe(item))
-        self.save_project_button.clicked.connect(lambda *args: self.save_project())
-        self.load_project_button.clicked.connect(lambda *args: self.load_project())
-        self.refresh_font_button.clicked.connect(lambda *args: self.refresh_font())
-        self.test_export_button.clicked.connect(lambda *args: self.test_video_export())
-        self.test_native_preview_button.clicked.connect(lambda *args: self._test_native_renderer())
-        self.text_edit.textChanged.connect(self._native_text_changed)
-        self.window.finished.connect(lambda *args: self._cleanup_native_renderer())
-        close_button.clicked.connect(lambda *args: self.window.close())
 
-        if self.axes:
-            self.keyframes.append({"time": 0.0, "axes": dict(self.defaults)})
-        self._render_keyframes()
-        self._update_interpolated_preview()
-        self._refresh_backend_status()
-
-    def _fit_native_preview(self) -> None:
-        renderer = self._native_renderer
-        if renderer is None:
-            return
-        try:
-            renderer.fit_to_viewport()
-        except Exception as error:
-            self._native_preview_paint_error = error
-
-    def _test_native_renderer(self) -> None:
-        """Initialize FontLab's native text layout in the embedded preview area."""
-        renderer = None
-        self._cleanup_native_renderer()
-        self._native_preview_paint_error = None
-        try:
-            renderer = NativeTextRenderer(
-                self.font, self.native_preview_area, self.core
-            )
-            characters, glyphs = renderer.set_text(self.text_edit.toPlainText())
-            self._native_renderer = renderer
-            renderer = None
-            self.native_preview_area.repaint()
-            if self._native_preview_paint_error is not None:
-                paint_error = self._native_preview_paint_error
-                self._native_preview_paint_error = None
-                raise RuntimeError(
-                    "FontLab's native drawContent() failed: " + str(paint_error)
-                )
-            self.native_preview_status.setText(
-                f"Native text block ready: {characters} characters, {glyphs} glyphs. "
-                "This test uses FontLab layout; variable-location overrides are not active yet."
-            )
-            self.status_label.setText("FontLab native text renderer initialized.")
-        except Exception as error:
-            if renderer is not None:
-                renderer.close()
-            self._cleanup_native_renderer()
-            self.native_preview_status.setText(
-                "Native renderer test failed: " + str(error)
-            )
-            self.native_preview_area.update()
-            self._show_error("Native text renderer test failed", error)
-
-    def _native_text_changed(self) -> None:
-        renderer = self._native_renderer
-        if renderer is None:
-            return
-        try:
-            characters, glyphs = renderer.set_text(self.text_edit.toPlainText())
-            self.native_preview_status.setText(
-                f"Native text block ready: {characters} characters, {glyphs} glyphs."
-            )
-            self.native_preview_area.update()
-        except Exception as error:
-            self.native_preview_status.setText(
-                "Native text update failed: " + str(error)
-            )
-            self._native_preview_paint_error = error
-
-    def _cleanup_native_renderer(self) -> None:
-        renderer = self._native_renderer
-        self._native_renderer = None
-        if renderer is not None:
-            try:
-                renderer.close()
-            except Exception as error:
-                self._native_preview_paint_error = error
-
-    def _double_spin(self, minimum: float, maximum: float, value: float, decimals: int) -> Any:
-        spin = self.gui.QDoubleSpinBox()
-        spin.setRange(minimum, maximum)
-        spin.setDecimals(decimals)
-        spin.setValue(value)
-        spin.setKeyboardTracking(False)
-        return spin
-
-    def _int_spin(self, minimum: int, maximum: int, value: int) -> Any:
-        spin = self.gui.QSpinBox()
-        spin.setRange(minimum, maximum)
-        spin.setValue(value)
-        return spin
-
-    def _build_axis_controls(self) -> None:
-        if not self.axes:
-            label = self.gui.QLabel(
-                "The current font has no design axes. Open a variable font and click Refresh font axes."
-            )
-            label.setWordWrap(True)
-            self.axis_layout.addWidget(label, 0, 0, 1, 3)
-            return
-
-        for row, axis in enumerate(self.axes):
-            tag = axis["tag"]
-            title = self.gui.QLabel(f"{axis['name']}  [{tag}]")
-            value = self._double_spin(axis["min"], axis["max"], axis["default"], 3)
-            range_label = self.gui.QLabel(
-                f"{axis['min']:g}  —  {axis['default']:g}  —  {axis['max']:g}"
-            )
-            value.valueChanged.connect(
-                lambda new_value, axis_tag=tag: self._axis_changed(axis_tag, new_value)
-            )
-            self.axis_layout.addWidget(title, row, 0)
-            self.axis_layout.addWidget(value, row, 1)
-            self.axis_layout.addWidget(range_label, row, 2)
-            self.axis_boxes[tag] = value
-
-    def _current_axis_values(self) -> dict[str, float]:
-        return {tag: _as_float(_read(box, "value", 0.0)) for tag, box in self.axis_boxes.items()}
-
-    def _axis_changed(self, tag: str, value: float) -> None:
-        if self._updating_controls:
-            return
-        self._update_interpolated_preview()
-
-    def _duration_changed(self, value: float) -> None:
-        self.time_spin.setMaximum(max(0.0, float(value)))
-        self._render_keyframes()
-        self._update_interpolated_preview()
-
-    def _time_changed(self, value: float) -> None:
-        if self._updating_controls:
-            return
-        values = interpolate_keyframes(self.keyframes, float(value), self.defaults)
-        self._updating_controls = True
-        try:
-            for tag, box in self.axis_boxes.items():
-                if tag in values:
-                    box.setValue(values[tag])
-        finally:
-            self._updating_controls = False
-        self._update_interpolated_preview(values)
-
-    def _update_interpolated_preview(self, values: dict[str, float] | None = None) -> None:
-        if values is None:
-            values = self._current_axis_values()
-        time_value = _as_float(_read(self.time_spin, "value", 0.0))
-        if self.keyframes:
-            values = interpolate_keyframes(self.keyframes, time_value, self.defaults)
-        parts = [f"t = {time_value:.3f} s"]
-        parts.extend(f"{tag} = {value:.3f}" for tag, value in values.items())
-        self.preview_label.setText("\n".join(parts) if parts else "No variable axes detected.")
-
-    def add_keyframe(self) -> None:
-        if not self.axes:
-            return
-        time_value = min(_as_float(_read(self.time_spin, "value", 0.0)), _as_float(_read(self.duration_spin, "value", 5.0)))
-        values = self._current_axis_values()
-        replaced = False
-        for frame in self.keyframes:
-            if abs(_as_float(frame.get("time")) - time_value) <= 0.0005:
-                frame["time"] = time_value
-                frame["axes"] = values
-                replaced = True
-                break
-        if not replaced:
-            self.keyframes.append({"time": time_value, "axes": values})
-        self.keyframes.sort(key=lambda item: _as_float(item.get("time")))
-        self._render_keyframes()
-        self._update_interpolated_preview(values)
-        self.status_label.setText("Keyframe updated." if replaced else "Keyframe added.")
-
-    def delete_selected_keyframe(self) -> None:
-        item = self.key_list.currentItem()
-        if item is None:
-            self.status_label.setText("Select a keyframe first.")
-            return
-        selected_time = _as_float(item.data(self.core.Qt.UserRole), -1.0)
-        self.keyframes = [
-            frame
-            for frame in self.keyframes
-            if abs(_as_float(frame.get("time")) - selected_time) > 0.0005
-        ]
-        self._render_keyframes()
-        self._update_interpolated_preview()
-        self.status_label.setText("Keyframe deleted.")
-
-    def _select_keyframe(self, item: Any) -> None:
-        self.time_spin.setValue(_as_float(item.data(self.core.Qt.UserRole), 0.0))
-
-    def _render_keyframes(self) -> None:
-        self.key_list.clear()
-        for frame in sorted(self.keyframes, key=lambda item: _as_float(item.get("time"))):
-            time_value = _as_float(frame.get("time"))
-            values = frame.get("axes", {})
-            summary = ", ".join(
-                f"{tag}: {_as_float(values.get(tag)):.2f}" for tag in self.defaults
-            )
-            item = self.gui.QListWidgetItem(f"{time_value:.3f} s    {summary}")
-            item.setData(self.core.Qt.UserRole, time_value)
-            self.key_list.addItem(item)
-
-    def _project_data(self) -> dict[str, Any]:
-        return {
-            "schema": PROJECT_SCHEMA,
-            "version": PROJECT_VERSION,
-            "font_name": self.font_name,
-            "text": self.text_edit.toPlainText(),
-            "duration": _as_float(_read(self.duration_spin, "value", 5.0)), 
-            "fps": int(_as_float(_read(self.fps_spin, "value", 30))),
-            "width": int(_as_float(_read(self.width_spin, "value", 800))),
-            "height": int(_as_float(_read(self.height_spin, "value", 600))),
-            "axes": self.axes,
-            "keyframes": self.keyframes,
-        }
-
-    def save_project(self) -> None:
-        path = _safe_file_dialog_path(
-            self.gui.QFileDialog.getSaveFileName(
-                self.window,
-                "Save VideoVar project",
-                "VideoVar_Project.vvproj",
-                "VideoVar project (*.vvproj);;JSON (*.json)",
-            )
-        )
-        if not path:
-            return
-        if not os.path.splitext(path)[1]:
-            path += ".vvproj"
-        try:
-            with open(path, "w", encoding="utf-8") as stream:
-                json.dump(self._project_data(), stream, ensure_ascii=False, indent=2)
-            self.status_label.setText(f"Project saved: {path}")
-        except Exception as error:
-            self._show_error("Could not save project", error)
-
-    def load_project(self) -> None:
-        path = _safe_file_dialog_path(
-            self.gui.QFileDialog.getOpenFileName(
-                self.window,
-                "Open VideoVar project",
-                "",
-                "VideoVar project (*.vvproj *.json);;All files (*)",
-            )
-        )
-        if not path:
-            return
-        try:
-            with open(path, "r", encoding="utf-8") as stream:
-                data = json.load(stream)
-            if data.get("schema") != PROJECT_SCHEMA:
-                raise ValueError("This file is not a VideoVar project.")
-            if int(data.get("version", 0)) > PROJECT_VERSION:
-                raise ValueError("This project was created by a newer VideoVar version.")
-
-            saved_axes = {item.get("tag") for item in data.get("axes", [])}
-            current_axes = set(self.defaults)
-            common_axes = saved_axes & current_axes
-            if saved_axes and not common_axes:
-                raise ValueError("The project has no axes in common with the current font.")
-
-            self._updating_controls = True
-            try:
-                self.text_edit.setPlainText(str(data.get("text", "VideoVar")))
-                self.duration_spin.setValue(max(0.1, _as_float(data.get("duration"), 5.0)))
-                self.fps_spin.setValue(max(1, min(120, int(data.get("fps", 30)))))
-                self.width_spin.setValue(max(64, min(8192, int(data.get("width", 800)))))
-                self.height_spin.setValue(max(64, min(8192, int(data.get("height", 600)))))
-                for tag, box in self.axis_boxes.items():
-                    if tag in self.defaults:
-                        box.setValue(self.defaults[tag])
-                loaded = []
-                for frame in data.get("keyframes", []):
-                    time_value = max(0.0, min(_as_float(_read(self.duration_spin, "value", 5.0)), _as_float(frame.get("time"))))
-                    values = {
-                        tag: _as_float(frame.get("axes", {}).get(tag), self.defaults[tag])
-                        for tag in self.defaults
-                    }
-                    for axis in self.axes:
-                        values[axis["tag"]] = min(
-                            axis["max"], max(axis["min"], values[axis["tag"]])
-                        )
-                    loaded.append({"time": time_value, "axes": values})
-                self.keyframes = sorted(loaded, key=lambda item: item["time"])
-                self.time_spin.setValue(0.0)
-            finally:
-                self._updating_controls = False
-            self._render_keyframes()
-            self._time_changed(_as_float(_read(self.time_spin, "value", 0.0)))
-            if saved_axes != current_axes:
-                self.status_label.setText(
-                    "Project loaded. Some saved axes do not exist in the current font and were ignored."
-                )
-            else:
-                self.status_label.setText(f"Project loaded: {path}")
-        except Exception as error:
-            self._show_error("Could not open project", error)
-
-    def refresh_font(self) -> None:
+    def _refresh_font_list(self) -> None:
         try:
             import fontlab as fl
+            self.fonts = list(fl.AllFonts())
+        except Exception:
+            self.fonts = [self.font] if self.font is not None else []
 
-            font = fl.CurrentFont()
-            if font is None:
-                raise RuntimeError("No font is currently open in FontLab.")
-            new_axes = _font_axes(font)
-            if not new_axes:
-                raise RuntimeError("The current font has no variable axes.")
-            self.font = font
-            self.font_name = str(_read(font, "fontName", "Current Font") or "Current Font")
-            self.axes = new_axes
-            self.defaults = {axis["tag"]: axis["default"] for axis in new_axes}
-            self.axis_boxes.clear()
-            while self.axis_layout.count():
-                item = self.axis_layout.takeAt(0)
-                widget = item.widget()
-                if widget is not None:
-                    widget.deleteLater()
-            self._build_axis_controls()
-            self.keyframes = [{"time": 0.0, "axes": dict(self.defaults)}]
-            self.time_spin.setValue(0.0)
-            self.font_label.setText(f"Font: {self.font_name}")
-            self._render_keyframes()
-            self._update_interpolated_preview()
-            self.status_label.setText("Font axes refreshed. Existing keyframes were reset.")
-        except Exception as error:
-            self._show_error("Could not refresh font axes", error)
+    def _font_axes(self, font: Any) -> list[dict[str, Any]]:
+        return _font_axes(font)
 
-    def _refresh_backend_status(self) -> None:
-        self._backend_info = _probe_video_backend()
-        if not self._backend_info.get("available"):
-            detail = self._backend_info.get("reason", "Unavailable")
-            self.backend_label.setText(
-                "Video backend unavailable: " + detail + ".\n"
-                "Install imageio-ffmpeg 0.8.2 into FontLab's embedded Python 3.11 environment."
-            )
-            self.test_export_button.setEnabled(False)
+    def active_layer(self) -> dict[str, Any] | None:
+        if 0 <= self.active_index < len(self.layers): return self.layers[self.active_index]
+        return None
+
+    def _clear_layout(self, layout: Any) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            child_layout = item.layout()
+            if widget is not None: widget.deleteLater()
+            if child_layout is not None: self._clear_layout(child_layout)
+
+    def _render_layers(self) -> None:
+        self._clear_layout(self.layers_layout)
+        for i, layer in enumerate(self.layers):
+            row = self.gui.QHBoxLayout()
+            select = self.gui.QPushButton(layer.get("name", "Слой"))
+            select.setCheckable(True); select.setChecked(i == self.active_index)
+            select.clicked.connect(lambda checked=False, ix=i: self.set_active_layer(ix))
+            visible = self.gui.QToolButton(); visible.setText("◉" if layer.get("visible", True) else "○")
+            visible.setToolTip("Показать/скрыть слой")
+            visible.clicked.connect(lambda checked=False, ix=i: self.toggle_layer_visibility(ix))
+            remove = self.gui.QToolButton(); remove.setText("×"); remove.setToolTip("Удалить слой")
+            remove.clicked.connect(lambda checked=False, ix=i: self.remove_layer(ix))
+            row.addWidget(select, 1); row.addWidget(visible); row.addWidget(remove)
+            row_widget = self.gui.QWidget(); row_widget.setLayout(row)
+            self.layers_layout.addWidget(row_widget)
+        self.layers_layout.addStretch(1)
+
+    def add_layer(self) -> None:
+        layer = _new_layer(self.font, len(self.layers))
+        if self.layers:
+            src = self.active_layer() or self.layers[-1]
+            layer["text"] = src.get("text", "")
+            layer["position"] = dict(src.get("position", {}))
+        self.layers.append(layer); self.active_index = len(self.layers) - 1
+        self._render_layers(); self._load_layer_controls(); self.update_preview()
+
+    def remove_layer(self, index: int) -> None:
+        if len(self.layers) <= 1:
+            self.status_label.setText("Нельзя удалить последний слой."); return
+        self.layers.pop(index)
+        self.active_index = min(self.active_index, len(self.layers) - 1)
+        self._render_layers(); self._load_layer_controls(); self.update_preview()
+
+    def set_active_layer(self, index: int) -> None:
+        self.save_active_layer()
+        self.active_index = index
+        self._render_layers(); self._load_layer_controls(); self.update_preview()
+
+    def toggle_layer_visibility(self, index: int) -> None:
+        self.layers[index]["visible"] = not self.layers[index].get("visible", True)
+        self._render_layers(); self.update_preview()
+
+    def save_active_layer(self) -> None:
+        layer = self.active_layer()
+        if layer is None: return
+        layer["text"] = self.text_edit.toPlainText()
+
+    def _load_layer_controls(self) -> None:
+        layer = self.active_layer()
+        if layer is None: return
+        self.text_edit.blockSignals(True); self.text_edit.setPlainText(layer.get("text", "")); self.text_edit.blockSignals(False)
+        for key, b in self.align_buttons.items(): b.setChecked(layer.get("align") == key)
+        self.font_name_label.setText(_font_label(layer.get("font")) if layer.get("font") is not None else "Шрифт не выбран")
+        for layout in (self.alpha_layout, self.color_layout, self.size_layout, self.x_layout, self.y_layout, self.axes_layout): self._clear_layout(layout)
+        self.alpha_curve = CurveEditor(self, layer["alpha"], "alpha", 0.0, 1.0, 1.0); self.alpha_layout.addWidget(self.alpha_curve.widget); self.alpha_curve.paint()
+        self.color_curve = ColorCurveEditor(self, layer["color"]); self.color_layout.addWidget(self.color_curve.widget); self.color_curve.paint()
+        self.size_curve = CurveEditor(self, layer["size"], "size", 1.0, 1000.0, 50.0); self.size_layout.addWidget(self.size_curve.widget); self.size_curve.paint()
+        self.x_curve = CurveEditor(self, layer["x_offset"], "x", -2000.0, 2000.0, 0.0); self.x_layout.addWidget(self.x_curve.widget); self.x_curve.paint()
+        self.y_curve = CurveEditor(self, layer["y_offset"], "y", -2000.0, 2000.0, 0.0); self.y_layout.addWidget(self.y_curve.widget); self.y_curve.paint()
+        for axis in layer.get("axes", []):
+            tag = axis["tag"]
+            box = self.gui.QGroupBox("%s (%s)  [%g … %g]" % (axis.get("name", tag), tag, axis["min"], axis["max"]))
+            lay = self.gui.QVBoxLayout(box); lay.setContentsMargins(6, 7, 6, 6)
+            curve = CurveEditor(self, layer["axis_curves"].setdefault(tag, [{"t":0,"v":axis["default"]},{"t":1,"v":axis["default"]}]), tag, axis["min"], axis["max"], axis["default"])
+            lay.addWidget(curve.widget); curve.paint(); self.axes_layout.addWidget(box)
+        if not layer.get("axes"):
+            self.axes_layout.addWidget(self._label("У выбранного шрифта нет вариативных осей."))
+
+    def choose_layer_font(self) -> None:
+        self._refresh_font_list()
+        if not self.fonts:
+            self.status_label.setText("В FontLab нет доступных открытых шрифтов."); return
+        names = [_font_label(f) for f in self.fonts]
+        current = self.active_layer().get("font") if self.active_layer() else None
+        current_ix = next((i for i, f in enumerate(self.fonts) if f is current), 0)
+        value, ok = self.gui.QInputDialog.getItem(self.window, "Шрифт слоя", "Выберите один из открытых в FontLab шрифтов:", names, current_ix, False)
+        if not ok: return
+        ix = names.index(str(value))
+        layer = self.active_layer()
+        if layer is None: return
+        layer["font"] = self.fonts[ix]; layer["font_path"] = _font_path(self.fonts[ix])
+        layer["axes"] = self._font_axes(self.fonts[ix])
+        layer["axis_curves"] = {a["tag"]:[{"t":0.0,"v":a["default"]},{"t":1.0,"v":a["default"]}] for a in layer["axes"]}
+        self._load_layer_controls(); self.update_preview(); self.status_label.setText("Шрифт слоя изменён.")
+
+    def set_alignment(self, key: str) -> None:
+        layer = self.active_layer()
+        if layer is not None: layer["align"] = key
+        for k, b in self.align_buttons.items(): b.setChecked(k == key)
+        self.update_preview(); self.save_active_layer()
+
+    def _text_changed(self) -> None:
+        self.save_active_layer(); self.update_preview()
+
+    def _delete_mode_changed(self, state: int) -> None:
+        self.delete_mode = bool(state); self.update_preview()
+
+    def _select_curve_color(self, color: str) -> None:
+        self.selected_curve_color = color
+
+    def choose_curve_color(self) -> None:
+        layer = self.active_layer()
+        if not layer or not layer["color"]: return
+        ix = getattr(self.color_curve, "selected", 0)
+        ix = max(0, min(ix, len(layer["color"]) - 1))
+        initial = str(layer["color"][ix].get("color", "#202020"))
+        chosen = self.gui.QColorDialog.getColor(self.gui.QColor(initial), self.window, "Цвет текста")
+        if chosen.isValid():
+            layer["color"][ix]["color"] = chosen.name(); self.color_curve.paint(); self.update_preview(); self.save_active_layer()
+
+    def choose_bg_color(self) -> None:
+        c = self.gui.QColorDialog.getColor(self.gui.QColor(self.bg_color), self.window, "Цвет фона")
+        if c.isValid(): self.bg_color = c.name(); self.update_preview()
+
+    def choose_bg_image(self) -> None:
+        path = self.gui.QFileDialog.getOpenFileName(self.window, "Фоновое изображение", "", "Images (*.png *.jpg *.jpeg *.bmp *.gif)")
+        if isinstance(path, (tuple, list)): path = path[0] if path else ""
+        if not path: return
+        image = self.gui.QImage(str(path))
+        if image.isNull(): self._error("Не удалось загрузить изображение", RuntimeError(str(path))); return
+        self.bg_image, self.bg_image_path = image, str(path); self.update_preview()
+
+    def remove_bg_image(self) -> None:
+        self.bg_image = None; self.bg_image_path = ""; self.update_preview()
+
+    def apply_video_size(self) -> None:
+        self.recording_width = int(_read(self.width_spin, "value", 800)); self.recording_height = int(_read(self.height_spin, "value", 600))
+        for layer in self.layers:
+            if not layer.get("position") or layer["position"].get("x") == 400.0: layer["position"]["x"] = self.recording_width / 2
+            if not layer.get("position") or layer["position"].get("y") == 300.0: layer["position"]["y"] = self.recording_height / 2
+        self.update_preview(); self.status_label.setText("Размер области записи обновлён.")
+
+    def _duration_changed(self, value: Any) -> None:
+        self.duration = max(0.1, _num(value, 5.0)); self.current_time = min(self.current_time, self.duration); self.update_preview()
+
+    def _time_slider_changed(self, value: int) -> None:
+        self.current_time = self.duration * int(value) / 1000.0
+        self.update_preview()
+
+    def update_preview(self) -> None:
+        self.duration = _num(_read(self.duration_spin, "value", 5.0), 5.0) if hasattr(self, "duration_spin") else self.duration
+        self.fps = int(_read(self.fps_spin, "value", 30)) if hasattr(self, "fps_spin") else self.fps
+        if hasattr(self, "preview"):
+            self.time_label.setText("%.2f с" % self.current_time)
+            self.preview.widget.update()
+
+    def toggle_play(self) -> None:
+        if self.playing: self._stop(); return
+        self.duration = max(0.1, _num(_read(self.duration_spin, "value", 5.0), 5.0))
+        self.playing = True; self.start_ms = _num(self.core.QDateTime.currentMSecsSinceEpoch())
+        self.play_button.setText("Остановить"); self._timer.start(16)
+
+    def _tick(self) -> None:
+        now = _num(self.core.QDateTime.currentMSecsSinceEpoch())
+        self.current_time = (now - self.start_ms) / 1000.0
+        if self.current_time >= self.duration:
+            self.current_time = self.duration; self._stop()
+        self.time_slider.blockSignals(True); self.time_slider.setValue(round(1000 * self.current_time / max(0.001, self.duration))); self.time_slider.blockSignals(False)
+        self.update_preview()
+
+    def _stop(self) -> None:
+        self.playing = False
+        try: self._timer.stop()
+        except Exception: pass
+        if hasattr(self, "play_button"): self.play_button.setText("Воспроизвести")
+
+    def _layer_axis_values(self, layer: dict[str, Any], t: float) -> dict[str, float]:
+        return {a["tag"]: _interp(layer.get("axis_curves", {}).get(a["tag"], []), t, a["default"]) for a in layer.get("axes", [])}
+
+    def _project_data(self) -> dict[str, Any]:
+        serial_layers = []
+        for layer in self.layers:
+            item = {k: v for k, v in layer.items() if k not in ("font",)}
+            item["font_path"] = _font_path(layer.get("font")) or item.get("font_path", "")
+            serial_layers.append(item)
+        return {"schema": PROJECT_SCHEMA, "version": PROJECT_VERSION,
+                "layers": serial_layers, "active_layer": self.active_index,
+                "background_color": self.bg_color, "background_image": self.bg_image_path,
+                "width": self.recording_width, "height": self.recording_height,
+                "fps": self.fps, "duration": self.duration}
+
+    def save_project(self) -> None:
+        path = self.gui.QFileDialog.getSaveFileName(self.window, "Сохранить проект VideoVar", "VideoVar.vvproj", "VideoVar project (*.vvproj);;JSON (*.json)")
+        if isinstance(path, (tuple, list)): path = path[0] if path else ""
+        if not path: return
+        if not os.path.splitext(str(path))[1]: path = str(path) + ".vvproj"
+        try:
+            with open(str(path), "w", encoding="utf-8") as f: json.dump(self._project_data(), f, ensure_ascii=False, indent=2)
+            self.status_label.setText("Проект сохранён: " + str(path))
+        except Exception as e: self._error("Не удалось сохранить проект", e)
+
+    def load_project(self) -> None:
+        path = self.gui.QFileDialog.getOpenFileName(self.window, "Загрузить проект VideoVar", "", "VideoVar project (*.vvproj *.json)")
+        if isinstance(path, (tuple, list)): path = path[0] if path else ""
+        if not path: return
+        try:
+            with open(str(path), "r", encoding="utf-8") as f: data = json.load(f)
+            if data.get("schema") != PROJECT_SCHEMA: raise ValueError("Файл не является проектом VideoVar.")
+            self._refresh_font_list()
+            fonts_by_path = {_font_path(f): f for f in self.fonts if _font_path(f)}
+            restored = []
+            for raw in data.get("layers", []):
+                item = dict(raw); item["font"] = fonts_by_path.get(item.get("font_path", ""))
+                if item["font"] is not None:
+                    item["axes"] = _font_axes(item["font"])
+                    for ax in item["axes"]:
+                        item.setdefault("axis_curves", {}).setdefault(ax["tag"], [{"t":0.0,"v":ax["default"]},{"t":1.0,"v":ax["default"]}])
+                else: item["axes"] = []
+                restored.append(item)
+            if not restored: raise ValueError("В проекте нет слоёв.")            self.layers = restored; self.active_index = min(int(data.get("active_layer", 0)), len(restored)-1)
+            self.bg_color = str(data.get("background_color", "#ffffff"))
+            self.bg_image_path = str(data.get("background_image", ""))
+            self.bg_image = self.gui.QImage(self.bg_image_path) if self.bg_image_path and os.path.exists(self.bg_image_path) else None
+            self.recording_width = int(data.get("width", 800)); self.recording_height = int(data.get("height", 600))
+            self.width_spin.setValue(self.recording_width); self.height_spin.setValue(self.recording_height)
+            self.fps_spin.setValue(int(data.get("fps", 30))); self.duration_spin.setValue(float(data.get("duration", 5)))
+            self.duration = float(data.get("duration", 5)); self._render_layers(); self._load_layer_controls(); self.update_preview()
+            self.status_label.setText("Проект загружен. Шрифты должны быть открыты в FontLab.")
+        except Exception as e: self._error("Не удалось открыть проект", e)
+
+    def new_project(self) -> None:
+        if self.gui.QMessageBox.question(self.window, "Новый проект", "Создать новый проект? Текущий несохранённый проект будет заменён.", self.gui.QMessageBox.Yes | self.gui.QMessageBox.No, self.gui.QMessageBox.No) != self.gui.QMessageBox.Yes:
             return
+        self.layers = [_new_layer(self.font, 0)] if self.font is not None else []
+        self.active_index = 0; self.bg_color = "#ffffff"; self.bg_image = None; self.bg_image_path = ""
+        self.current_time = 0.0; self._render_layers()
+        if self.layers: self._load_layer_controls()
+        self.update_preview(); self.status_label.setText("Создан новый проект.")
 
-        encoders = self._backend_info.get("encoders", set())
-        webm_ok = "libvpx-vp9" in encoders
-        mp4_ok = "libx264" in encoders
-        if webm_ok and not mp4_ok:
-            self.format_combo.setCurrentIndex(0)
-        elif mp4_ok and not webm_ok:
-            self.format_combo.setCurrentIndex(1)
-        self.backend_label.setText(
-            f"FFmpeg found: {self._backend_info.get('version', 'unknown')}\n"
-            f"System: {platform.system()} / {platform.machine()}\n"
-            f"VP9: {'available' if webm_ok else 'not found'}; "
-            f"H.264: {'available' if mp4_ok else 'not found'}"
-        )
-        self.test_export_button.setEnabled(webm_ok or mp4_ok)
+    def _render_to_image(self, t: float) -> Any:
+        image = self.gui.QImage(self.recording_width, self.recording_height, self.gui.QImage.Format_ARGB32)
+        image.fill(self.gui.QColor(self.bg_color))
+        painter = self.gui.QPainter(image)
+        painter.setRenderHint(self.gui.QPainter.Antialiasing, True)
+        if self.bg_image is not None and not self.bg_image.isNull(): painter.drawImage(self.core.QRectF(0, 0, self.recording_width, self.recording_height), self.bg_image)
+        rel_t = t / max(0.001, self.duration)
+        for layer in self.layers:
+            if not layer.get("visible", True) or layer.get("font") is None: continue
+            painter.save(); painter.setOpacity(_clamp(_interp(layer.get("alpha", []), rel_t, 1.0), 0, 1))
+            size = _interp(layer.get("size", []), rel_t, 50.0); color = _interp_color(layer.get("color", []), rel_t)
+            x = _num(layer["position"].get("x"), self.recording_width/2) + _interp(layer.get("x_offset", []), rel_t, 0)
+            y = _num(layer["position"].get("y"), self.recording_height/2) - _interp(layer.get("y_offset", []), rel_t, 0)
+            axes = self._layer_axis_values(layer, rel_t)
+            lines = str(layer.get("text", "")).split("\n"); line_height = size * 1.2
+            for i, line in enumerate(lines): self.preview._draw_glyph_line(painter, layer, line, x, y - (len(lines)-1)*line_height/2 + i*line_height, size, color, axes)
+            painter.restore()
+        painter.end()
+        return image
 
-    def test_video_export(self) -> None:
-        if not self._backend_info.get("available"):
-            self._refresh_backend_status()
-            return
+    def _image_bytes(self, image: Any) -> bytes:
+        rgb = image.convertToFormat(self.gui.QImage.Format_RGB888)
+        bits = rgb.bits()
+        stride = int(rgb.bytesPerLine())
+        height = int(_read(rgb, "height", 0))
+        width = int(_read(rgb, "width", 0))
+        size = stride * height
+        try: raw = bits.asstring(size)
+        except Exception: raw = bytes(bits[:size])
+        row_bytes = width * 3
+        if stride == row_bytes:
+            return raw
+        return b"".join(raw[y * stride:y * stride + row_bytes] for y in range(height))
 
-        format_id = "webm" if int(_as_float(_read(self.format_combo, "currentIndex", 0))) == 0 else "mp4"
-        if format_id == "webm":
-            extension = ".webm"
-            codec = "libvpx-vp9"
-            output_params = ["-crf", "32", "-b:v", "0"]
-            selected_filter = "WebM video (*.webm)"
-        else:
-            extension = ".mp4"
-            codec = "libx264"
-            output_params = ["-crf", "22", "-preset", "medium"]
-            selected_filter = "MP4 video (*.mp4)"
-
-        if codec not in self._backend_info.get("encoders", set()):
-            self._show_error("Encoder unavailable", RuntimeError(f"FFmpeg does not provide {codec}."))
-            return
-
-        path = _safe_file_dialog_path(
-            self.gui.QFileDialog.getSaveFileName(
-                self.window,
-                "Create a short encoder test video",
-                "VideoVar_Encoder_Test" + extension,
-                selected_filter,
-            )
-        )
-        if not path:
-            return
-        if not path.lower().endswith(extension):
-            path += extension
-
-        writer = None
-        self.test_export_button.setEnabled(False)
-        self.status_label.setText("Encoding 24 test frames…")
-        self.gui.QApplication.processEvents()
+    def export_video(self) -> None:
         try:
             import imageio_ffmpeg
-
-            width, height = 320, 192
-            frame_count = 24
-            writer = imageio_ffmpeg.write_frames(
-                path,
-                (width, height),
-                fps=24,
-                codec=codec,
-                pix_fmt_in="rgb24",
-                pix_fmt_out="yuv420p",
-                quality=None,
-                macro_block_size=1,
-                ffmpeg_log_level="error",
-                output_params=output_params,
-            )
+        except Exception as e:
+            self._error("Не найден видеокодер", RuntimeError("Установите imageio-ffmpeg в Python 3.11 FontLab. " + str(e))); return
+        path = self.gui.QFileDialog.getSaveFileName(self.window, "Записать видео", "VideoVar.webm", "WebM video (*.webm)")
+        if isinstance(path, (tuple, list)): path = path[0] if path else ""
+        if not path: return
+        if not str(path).lower().endswith(".webm"): path = str(path) + ".webm"
+        self._stop(); self.save_active_layer()
+        fps = int(_read(self.fps_spin, "value", 30)); duration = float(_read(self.duration_spin, "value", 5.0)); frames = max(1, round(fps * duration))
+        self.recording_width = int(_read(self.width_spin, "value", 800)); self.recording_height = int(_read(self.height_spin, "value", 600)); self.duration = duration
+        writer = None
+        self.record_button.setEnabled(False); self.progress.setVisible(True); self.progress.setRange(0, frames); self.progress.setValue(0)
+        try:
+            writer = imageio_ffmpeg.write_frames(str(path), (self.recording_width, self.recording_height), fps=fps, codec="libvpx-vp9", pix_fmt_in="rgb24", pix_fmt_out="yuv420p", macro_block_size=1, ffmpeg_log_level="error", output_params=["-crf", "30", "-b:v", "0"])
             writer.send(None)
-            for frame_index in range(frame_count):
-                writer.send(_make_test_frame(width, height, frame_index, frame_count))
-                if frame_index % 4 == 0:
-                    self.status_label.setText(f"Encoding test video: {frame_index + 1}/{frame_count}")
-                    self.gui.QApplication.processEvents()
-            writer.close()
-            writer = None
-            if not os.path.exists(path) or os.path.getsize(path) <= 0:
-                raise RuntimeError("FFmpeg finished without creating a non-empty video file.")
-            self.status_label.setText(f"Test video successfully created: {path}")
-            self.gui.QMessageBox.information(
-                self.window,
-                APP_TITLE,
-                "The video backend successfully encoded a test video.\n\n" + path,
-            )
-        except Exception as error:
-            self._show_error("Video export test failed", error)
+            for i in range(frames + 1):
+                t = duration * i / frames
+                frame = self._render_to_image(t)
+                writer.send(self._image_bytes(frame)); self.progress.setValue(i)
+                self.gui.QApplication.processEvents()
+            writer.close(); writer = None
+            if not os.path.exists(str(path)) or os.path.getsize(str(path)) <= 0: raise RuntimeError("FFmpeg не создал видеофайл.")
+            self.status_label.setText("Видео записано: " + str(path))
+        except Exception as e: self._error("Ошибка записи видео", e)
         finally:
             if writer is not None:
-                try:
-                    writer.close()
-                except Exception:
-                    pass
-            self.test_export_button.setEnabled(True)
+                try: writer.close()
+                except Exception: pass
+            self.record_button.setEnabled(True); self.progress.setVisible(False); self.update_preview()
 
-    def _show_error(self, title: str, error: Exception) -> None:
-        message = str(error)
-        self.status_label.setText(f"{title}: {message}")
-        self.gui.QMessageBox.warning(self.window, title, message)
+    def toggle_theme(self) -> None:
+        self.dark = not self.dark; self.colors = dict(DARK if self.dark else LIGHT); self._update_theme()
+        for curve in (self.alpha_curve, self.size_curve, self.x_curve, self.y_curve):
+            if curve: curve.paint()
+        if self.color_curve: self.color_curve.paint()
+        self.update_preview()
+
+    def _update_theme(self) -> None:
+        c = self.colors
+        self.window.setStyleSheet("""
+            QDialog { background: %(window)s; color: %(text)s; }
+            QWidget { color: %(text)s; font-size: 12px; }
+            QGroupBox { background: %(panel)s; border: 1px solid %(border)s; border-radius: 6px; margin-top: 8px; padding-top: 8px; font-weight: 600; }
+            QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
+            QPushButton, QToolButton { background: %(panel2)s; border: 1px solid %(border)s; border-radius: 4px; padding: 5px 8px; }
+            QPushButton:hover, QToolButton:hover { background: %(selection)s; }
+            QPushButton:checked { background: %(selection)s; border-color: %(accent)s; }
+            QPlainTextEdit, QSpinBox, QDoubleSpinBox, QListWidget, QComboBox { background: %(input)s; border: 1px solid %(border)s; border-radius: 4px; padding: 4px; }
+            QScrollArea { border: none; background: transparent; }
+            QCheckBox { spacing: 6px; }
+            QSlider::groove:horizontal { height: 4px; background: %(border)s; border-radius: 2px; }
+            QSlider::handle:horizontal { width: 12px; margin: -5px 0; background: %(accent)s; border-radius: 6px; }
+            QProgressBar { border: 1px solid %(border)s; border-radius: 4px; text-align: center; }
+            QProgressBar::chunk { background: %(accent)s; }
+        """ % c)
+
+    def _error(self, title: str, error: Exception) -> None:
+        self.status_label.setText(title + ": " + str(error))
+        self.gui.QMessageBox.warning(self.window, title, str(error))
 
 
 def main() -> Any:
-    """Entry point called by FontLab's Scripts menu."""
     try:
         import fontlab as fl
         from PythonQt import QtCore, QtGui
-
         font = fl.CurrentFont()
         if font is None:
-            QtGui.QMessageBox.information(
-                None,
-                APP_TITLE,
-                "Open a variable font in FontLab 9, then run VideoVar again.",
-            )
+            QtGui.QMessageBox.information(None, APP_TITLE, "Откройте вариативный шрифт в FontLab 9 и запустите VideoVar снова.")
             return None
-
-        previous = sys.__dict__.get(STATE_KEY)
-        if isinstance(previous, dict):
-            old_controller = previous.get("controller")
-            old_window = getattr(old_controller, "window", None)
-            if old_window is not None:
-                try:
-                    old_window.close()
-                    old_window.deleteLater()
-                except Exception:
-                    pass
-
+        # Controller is kept in sys.__dict__ to survive PythonQt callback lifetimes.
+        old = sys.__dict__.get(STATE_KEY)
+        if isinstance(old, dict):
+            try:
+                old.get("controller").window.close()
+            except Exception: pass
         controller = VideoVarWindow(font, QtCore, QtGui)
         sys.__dict__[STATE_KEY] = {"controller": controller, "window": controller.window}
-        controller.window.show()
-        controller.window.raise_()
-        controller.window.activateWindow()
+        controller.window.show(); controller.window.raise_(); controller.window.activateWindow()
         return controller.window
     except Exception as error:
-        message = f"{APP_TITLE} could not start: {error}\n\n{traceback.format_exc()}"
+        message = "%s could not start: %s\n\n%s" % (APP_TITLE, error, traceback.format_exc())
         try:
             from PythonQt import QtGui
-
             QtGui.QMessageBox.critical(None, APP_TITLE, message)
-        except Exception:
-            print(message)
+        except Exception: print(message)
         return None
 
 
