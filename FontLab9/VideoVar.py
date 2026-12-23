@@ -192,22 +192,25 @@ class NativeTextRenderer:
         self.block = None
         self._initialized = False
 
-        package = fl.flPackage(font)
-        self.canvas = fl.flCanvas.createInstance()
-        self.canvas.viewPort = viewport
+        try:
+            package = fl.flPackage(font)
+            self.canvas = fl.flCanvas.createInstance()
+            self.canvas.viewPort = viewport
 
-        self.block = fl.flTextBlock.createInstance()
-        self.block.init(self.canvas)
-        self._initialized = True
-        self.block.package = package
-        self.block.fontSize = 76
-        self.block.formatMode = 0
-        self.block.setShowCursor(False)
-        self.block.setShowNodes(False)
-        self.block.locked = True
-        self.block.setLayoutProcessing(True)
-        self.block.setKerningProcessing(True)
-        self.block.setMarksProcessing(True)
+            self.block = fl.flTextBlock.createInstance()
+            self.block.init(self.canvas)
+            self._initialized = True
+            self.block.package = package
+            self.block.fontSize = 76
+            self.block.setShowCursor(False)
+            self.block.setShowNodes(False)
+            self.block.locked = True
+            self.block.setLayoutProcessing(True)
+            self.block.setKerningProcessing(True)
+            self.block.setMarksProcessing(True)
+        except Exception:
+            self.close()
+            raise
 
     def set_text(self, text: str) -> tuple[int, int]:
         """Replace the native text block's symbol sequence and re-layout it."""
@@ -473,6 +476,8 @@ class VideoVarWindow:
     def _test_native_renderer(self) -> None:
         """Initialize FontLab's native text layout in the embedded preview area."""
         renderer = None
+        self._cleanup_native_renderer()
+        self._native_preview_paint_error = None
         try:
             renderer = NativeTextRenderer(
                 self.font, self.native_preview_area, self.core
@@ -480,8 +485,13 @@ class VideoVarWindow:
             characters, glyphs = renderer.set_text(self.text_edit.toPlainText())
             self._native_renderer = renderer
             renderer = None
-            self._native_preview_paint_error = None
-            self.native_preview_area.update()
+            self.native_preview_area.repaint()
+            if self._native_preview_paint_error is not None:
+                paint_error = self._native_preview_paint_error
+                self._native_preview_paint_error = None
+                raise RuntimeError(
+                    "FontLab's native drawContent() failed: " + str(paint_error)
+                )
             self.native_preview_status.setText(
                 f"Native text block ready: {characters} characters, {glyphs} glyphs. "
                 "This test uses FontLab layout; variable-location overrides are not active yet."
