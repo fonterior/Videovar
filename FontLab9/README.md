@@ -60,9 +60,12 @@ panel.
 
 ## Not implemented yet
 
-The preview does not yet render text, manage multiple independently animated
-text layers, draw editable animation curves, composite backgrounds, or export
-the actual VideoVar animation. The encoder test still writes synthetic frames.
+The native preview probe attempts to render one text block inside VideoVar,
+but this path is not confirmed until it is run in FontLab 9. Even after that
+test succeeds, multiple independently animated text layers, per-layer
+variation locations, editable animation curves, background compositing and
+actual VideoVar video export remain to be implemented. The encoder test still
+writes synthetic frames.
 
 ## Optional video backend
 
