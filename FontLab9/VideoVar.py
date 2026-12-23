@@ -1,5 +1,5 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.1.0-preview
+# Version: 0.3.0-preview
 # SPDX-License-Identifier: MIT
 """VideoVar for FontLab 9 — native text-layout integration preview.
 
@@ -666,7 +666,7 @@ class VideoVarWindow:
             "fps": int(_as_float(_read(self.fps_spin, "value", 30))),
             "width": int(_as_float(_read(self.width_spin, "value", 800))),
             "height": int(_as_float(_read(self.height_spin, "value", 600))),
-            "font_size": int(_as_float(_read(self.font_size_spin, "value", 160))),
+            "font_size": int(_as_float(_read(self.font_size_spin, "value", 72))),
             "axes": self.axes,
             "keyframes": self.keyframes,
         }
@@ -723,7 +723,7 @@ class VideoVarWindow:
                 self.fps_spin.setValue(max(1, min(120, int(data.get("fps", 30)))))
                 self.width_spin.setValue(max(64, min(8192, int(data.get("width", 800)))))
                 self.height_spin.setValue(max(64, min(8192, int(data.get("height", 600)))))
-                self.font_size_spin.setValue(max(12, min(1000, int(data.get("font_size", 160)))))
+                self.font_size_spin.setValue(max(12, min(1000, int(data.get("font_size", 72)))))
                 for tag, box in self.axis_boxes.items():
                     if tag in self.defaults:
                         box.setValue(self.defaults[tag])
