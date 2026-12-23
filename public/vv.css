@@ -1,0 +1,1206 @@
+/* vv.css */
+:root {
+  --primary: #e1ded0;
+  --secondary: #4d4d4d;
+  --accent: #ff416c;
+  --accent-dark: #b3243d;
+  --bg: #f0eee5;
+  --card: #ffffff;
+  --text: #000000;
+  --muted: #b3ad9e;
+  --light-accent: #d14966;
+  --transition: all 0.25s ease;
+  --grid-color: #eee;
+  --axis-line-color: #ff416c;
+  --point-fill: #fff;
+  --point-stroke: #ff416c;      
+
+  /* Тёмная тема — запасные значения */
+  --dark-primary: #2d2d2d;
+  --dark-secondary: #1a1a1a;
+  --dark-accent: #ff6b8b;
+  --dark-accent-dark: #d14966;
+  --dark-bg: #121212;
+  --dark-card: #1e1e1e;
+  --dark-text: #e1ded0;
+  --dark-muted: #5a5a5a;
+  --dark-light-accent: #a83c56;
+}
+
+/* Тёмная тема — переопределение переменных */
+body.dark-theme {
+  --primary: var(--dark-primary);
+  --secondary: var(--dark-secondary);
+  --accent: var(--dark-accent);
+  --accent-dark: var(--dark-accent-dark);
+  --bg: var(--dark-bg);
+  --card: var(--dark-card);
+  --text: var(--dark-text);
+  --muted: var(--dark-muted);
+  --light-accent: var(--dark-light-accent);
+  --grid-color: #444;
+  --axis-line-color: #ff6b8b;
+  --point-fill: #1e1e1e;
+  --point-stroke: #ff6b8b;
+}
+
+/* Небольшие фиксы для некоторых элементов в тёмной теме */
+body.dark-theme .preset-btn { color: var(--dark-text); }
+body.dark-theme .glyph { background: rgba(30,30,30,0.7); color: var(--dark-text); }
+body.dark-theme .font-preview { filter: invert(1); }
+body.dark-theme .slider-header { color: var(--dark-text); }
+body.dark-theme .feature-btn { color: var(--dark-text); }
+
+/* Шрифты */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../public/fonts/Inter.ttf')
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('../public/fonts/InterSemiBold.ttf')
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--bg);
+  color: var(--text);
+  transition: background-color 0.3s, color 0.3s;
+}
+
+/* Стили для overlay */
+.font-select-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background-color: rgba(0, 0, 0, 0.85);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  z-index: 10000;
+  color: white;
+  text-align: center;
+  transition: opacity 0.3s ease;
+}
+
+.font-select-overlay.hidden {
+  display: none;
+}
+
+.overlay-content {
+  max-width: 500px;
+  padding: 40px;
+  background: var(--card);
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+  color: var(--text);
+}
+
+.overlay-title {
+  font-size: 24px;
+  margin-bottom: 20px;
+  color: var(--text);
+}
+
+.overlay-description {
+  margin-bottom: 30px;
+  line-height: 1.5;
+}
+
+.overlay-btn {
+  background-color: var(--accent);
+  color: white;
+  border: none;
+  padding: 12px 24px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 16px;
+  transition: background-color 0.2s;
+  margin-top: 10px;
+}
+
+.overlay-btn:hover {
+  background-color: var(--accent-dark);
+}
+
+body.dark-theme .overlay-content {
+  background: var(--dark-card);
+  color: var(--dark-text);
+}
+
+.container {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.btn {
+  background: linear-gradient(90deg, var(--light-accent), var(--accent));
+  color: white;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  transition: background-color 0.2s;
+}
+
+.btn:hover {
+  background-color: #3a56d4;
+}
+
+.btn-icon {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--secondary);
+  padding: 0px;
+  border-radius: 6px;
+  gap: 20px;
+  margin-top: -16px;
+  margin-left: 60px;
+}
+
+body.dark-theme .btn-icon {
+    color: var(--dark-text);
+    border-color: var(--dark-muted);
+}
+
+.btn-icon2 {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--secondary);
+  margin-top: -3px;
+}	  
+
+.btn-icon:hover {
+  background-color: var(--primary);
+}
+
+footer {
+    margin-top: auto;
+    padding: 10px 20px;
+    background-color: var(--bg);
+    border-top: 1px solid var(--muted);
+    position: relative;
+}
+
+.footer-content {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    position: relative;
+    min-height: 40px;
+}
+
+.footer-buttons {
+    display: flex;
+    position: absolute;
+    top: 40%;
+    transform: translateY(0%);
+    gap: 0px;
+    align-items: center;
+}
+
+.footer-meta {
+    display: flex;
+    gap: 15px;
+    align-items: center;
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    white-space: nowrap;
+}
+
+.version {
+    color: var(--muted);
+    font-size: 1em;
+}
+
+/* Убедимся, что псевдоэлемент не мешает */
+.footer-content::after {
+    content: none;
+}
+
+/* Дополнительные стили специфичные для VideoVar */
+.video-var-container {
+    padding: 20px;
+    max-width: none;
+    height: calc(100vh - 80px);
+    display: flex;
+    flex-direction: column;
+}
+
+.video-var-content {
+    height: 100%;
+    display: flex;
+    gap: 20px;
+    margin-top: 10px;
+    flex: 0;
+}
+
+.preview-section {
+  height: 97%;
+  flex: 2;
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 0px;
+  box-shadow: 0 px 0px rgba(0,0,0,0.05);
+  position: relative;
+  overflow: hidden;
+}
+
+.controls-section {
+  height: 100%;
+  min-width: 440px;
+  max-width: 440px;
+  flex: 1;
+  background: var(--card);
+  border-radius: 10px;
+  padding: 10px 20px 20px 20px;
+  box-shadow: 0 3px 10px rgba(0,0,0,0.05);
+  max-height: 87vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  align-items: right !important;
+}
+
+.control-group {
+  background: var(--primary-light);
+  padding: 2px 8px;
+  border-radius: 8px;
+  margin-bottom: 0px;
+}
+
+.control-group:first-child {
+  margin-bottom: -26px; /* Поднимаем следующую секцию ближе */
+}
+
+.control-group h3 {
+  margin-top: 0;
+  padding-top: 0px;
+  margin-bottom: 12px;
+}
+
+.control-group h4 {
+  margin-top: 0;
+  margin-bottom: 0px;
+  color: var(--accent);
+  font-size: 1rem;
+}
+
+.control-group .form-row .form-group {
+  margin-bottom: 0;
+}
+
+.controls-section .control-group:first-child {
+  margin-top: 0;
+  padding-top: 10px;
+}
+
+.axis-control {
+  background: var(--primary);
+  padding: 10px;
+  border-radius: 8px;
+  margin-bottom: 10px;
+  width: 368px;
+  min-width: 368px;
+  max-width: 368px;
+}
+
+.axis-title {
+  font-weight: 200;
+  font-size: 12px;
+  margin-bottom: 4px;
+  color: var(--text);
+}
+
+.curve-canvas {
+  width: 348px !important;
+  min-width: 348px;
+  max-width: 348px;
+  height: 120px;
+  background: white;
+  border: 1px solid var(--muted);
+  border-radius: 4px;
+  margin-bottom: 5px;
+  cursor: crosshair;
+  margin-top: 10px;
+}
+
+.video-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 800px;
+  margin: 0 auto;
+  margin-bottom: 20px;
+  padding: 0 20px;
+  box-sizing: border-box;
+}
+
+.toolbar input, .toolbar select, .toolbar button {
+  margin: 0;
+}
+
+.toolbar .left-controls {
+  display: flex;
+  gap: 20px; /* Расстояние между кнопками */
+  align-items: center;
+}
+
+#playBtn {
+  min-width: 140px; /* Фиксированная ширина для кнопки */
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.time-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 200px;
+    justify-content: flex-end;
+}
+
+#timeLabel {
+  width: 60px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+#timeRange {
+  width: 300px;
+}
+
+.form-group {
+  margin-bottom: 15px;
+}
+
+.form-group label {
+  display: block;
+  margin-bottom: 5px;
+  font-weight: 500;
+}
+
+.form-group input, .form-group select, .form-group textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0px;
+  border: 0px solid var(--muted);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.form-row {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.form-row .form-group {
+  flex: 1;
+  margin-bottom: 0;
+}
+
+#textInput {
+  min-height: 100px;
+  resize: vertical;
+}
+
+.recording-area {
+  position: absolute;
+  border: 0px dashed red;
+  pointer-events: none;
+  display: none;
+}
+
+.align-buttons {
+  display: flex;
+  gap: 16px;
+  margin-top: 10px;
+  margin-bottom: 10px;
+}
+
+.align-btn {
+  flex: 1;
+  min-width: auto;
+  padding: 6px;
+  background: var(--primary);
+  border: 1px solid var(--muted);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: var(--transition);
+  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.align-btn:hover {
+  background: var(--muted);
+}
+
+.align-btn.active {
+  background: linear-gradient(90deg, var(--light-accent), var(--accent));
+  color: white;
+  border-color: var(--accent-dark);
+}
+
+.recording-progress {
+  display: none;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(0, 0, 0, 0.8);
+  color: white;
+  padding: 20px;
+  border-radius: 10px;
+  z-index: 1000;
+  text-align: center;
+}
+
+.progress-bar {
+  width: 300px;
+  height: 20px;
+  background: #444;
+  border-radius: 10px;
+  overflow: hidden;
+  margin: 10px 0;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  width: 0%;
+  transition: width 0.2s;
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@media (max-width: 1080px) {
+  .video-var-content {
+    flex-direction: column;
+  }
+  
+  .controls-section {
+    overflow-x: auto;
+  }
+
+  .axis-control,
+  .curve-canvas {
+      width: 348px !important;
+      min-width: 348px;
+      max-width: 348px;
+  }
+  
+  .video-var-content {
+
+      align-items: right !important;
+  }
+  
+  .preview-section,
+  .controls-section {
+      width: 100%;
+      max-width: 800px;
+  }
+}
+
+
+
+#previewCanvas {
+  display: block;
+  /* Убедимся, что canvas заполняет всю область */
+  width: 100%;
+  height: 100%;
+}
+
+/* Стили для кнопки режима работы с точками */
+#pointModeBtn {
+  background-color: #28a745;
+  color: white;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  transition: background-color 0.2s;
+  margin-right: 0px;
+  width: 368px !important;
+  min-width: 368px;
+  max-width: 368px;
+}
+
+#pointModeBtn.delete-mode {
+  background-color: #dc3545;
+}
+
+/* Стили для курсоров */
+.curve-canvas.add-mode {
+  cursor: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><line x1="8" y1="0" x2="8" y2="16" stroke="green" stroke-width="2"/><line x1="0" y1="8" x2="16" y2="8" stroke="green" stroke-width="2"/></svg>') 8 8, auto;
+}
+
+.curve-canvas.delete-mode {
+  cursor: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><line x1="2" y1="2" x2="14" y2="14" stroke="red" stroke-width="2"/><line x1="14" y1="2" x2="2" y2="14" stroke="red" stroke-width="2"/></svg>') 8 8, auto;
+}
+
+.curve-canvas {
+  width: 100% !important; /* Ширина на весь контейнер */
+  height: 120px;
+}
+
+#pointModeBtn {
+  width: 100%; /* Растянуть кнопку на всю ширину */
+  margin-right: 0; /* Убрать отступ справа */
+}	  
+
+/* Стили для слайдера размера шрифта */
+.font-size-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 5px;
+  background: transparent !important;
+  padding: 0 !important;
+  margin: 5px 0 !important;
+  border: none !important;
+}
+
+.font-size-slider {
+  flex: 1;
+  height: 6px;
+  -webkit-appearance: none;
+  appearance: none;
+  outline: none;
+  background: #ffffff !important;
+  border: none;
+}
+
+body.dark-theme .font-size-slider {
+    background: #2d2d2d !important; /* Темный фон для слайдера в темной теме */
+}
+
+.controls-section {
+    background: var(--bg);
+	box-shadow: none;
+}
+
+
+.font-size-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--card);
+  box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+  cursor: pointer;
+  transition: transform .2s, box-shadow .2s;
+}
+
+.font-size-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--card);
+  box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+  cursor: pointer;
+  transition: transform .2s, box-shadow .2s;
+}
+
+.font-size-slider:hover::-webkit-slider-thumb,
+.font-size-slider:focus::-webkit-slider-thumb {
+  transform: scale(1.15);
+  box-shadow: 0 3px 6px rgba(0,0,0,0.25);
+}
+
+.font-size-slider:hover::-moz-range-thumb,
+.font-size-slider:focus::-moz-range-thumb {
+  transform: scale(1.15);
+  box-shadow: 0 3px 6px rgba(0,0,0,0.25);
+}
+
+.font-size-value {
+  min-width: 40px;
+  text-align: right;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+/* Новые стили для контейнера предпросмотра */
+.preview-wrapper {
+  position: relative;
+  box-sizing: border-box;
+  border: 2px solid var(--bg);
+  border-radius: 0px;
+  padding: 0px;
+  margin: 0 auto;
+  overflow: hidden;
+  background: var(--card);
+  width: fit-content;
+  height: fit-content;
+}
+
+body.dark-theme .preview-wrapper {
+    border: 2px solid #666;
+}
+
+.axis-point-btn {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    width: 100%;
+    margin-bottom: 15px;
+    display: none; /* none */
+    box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+}
+
+.controls-section {
+   position: relative; /* Для абсолютного позиционирования кнопки */
+}
+
+/* Стили для редактируемого текстового поля с выравниванием */
+.text-input-editable {
+    width: 100%;
+    min-height: 100px;
+    padding: 8px;
+    border: 1px solid var(--muted);
+    border-radius: 4px;
+    background: var(--card);
+    color: var(--text);
+    resize: vertical;
+    overflow: auto;
+    white-space: pre-wrap;
+    text-align: center; /* Выравнивание по центру по умолчанию */
+}
+
+.text-input-editable:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+body.dark-theme .text-input-editable {
+    background: var(--dark-bg);
+    color: var(--dark-text);
+    border-color: var(--dark-muted);
+}
+
+/* Стили для цветового градиента */
+.color-control {
+  background: var(--bg);
+  padding: 10px;
+  border-radius: 8px;
+  margin-bottom: 2px;
+  width: 368px;
+  min-width: 368px;
+  max-width: 368px;
+}
+
+.color-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+  font-size: 1rem;
+}
+
+.color-gradient {
+  width: 338px !important;
+  min-width: 348px;
+  max-width: 348px;
+  height: 10px;
+  background: linear-gradient(to right, #000000, #ffffff);
+  border: 0px solid var(--muted);
+  border-radius: 4px;
+  margin-bottom: 10px;
+  position: relative;
+  cursor: crosshair;
+}
+
+.color-point {
+  position: absolute;
+  width: 26px; /* Крупнее в полтора раза */
+  height: 26px; /* Крупнее в полтора раза */
+  border-radius: 50%;
+  background: #fff;
+  border: 3px solid var(--bg) !important;
+  top: -65%; /* Позиционирование по центру */
+  transform: translateY(-50%);
+  transform: translateX(-50%);
+  cursor: pointer;
+  z-index: 10;
+}
+
+body.dark-theme .color-point {
+  border: 3px solid var(--muted) !important;
+}
+
+.color-point.selected {
+  border: 3px solid var(--bg) !important;
+  box-shadow: none !important;
+  width: 40px;
+  height: 40px;
+  top: -140%;
+}
+
+.color-point:hover {
+  border: 3px solid var(--bg) !important;
+}
+
+.color-point:active {
+  border: 3px solid var(--bg) !important;
+}
+
+.color-picker-container {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 10px !important;
+  margin-top: 10px;
+  border: 0px;
+}
+
+input[type="color"]::-webkit-color-swatch-wrapper {
+    padding: 0;
+}
+
+input[type="color"]::-webkit-color-swatch {
+    border: none;
+}
+
+.color-picker-label {
+  font-weight: 500;
+  min-width: auto;
+  color: var(--text);
+  order: 2 !important; /* Помещаем метку после input */
+  margin: 0 !important;
+}
+
+body.dark-theme .color-picker-label {
+  color: var(--dark-text) !important;
+}
+
+.color-picker {
+  width: 40px !important;
+  height: 40px !important;
+  cursor: pointer;
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  border-radius: 4px;
+  -webkit-appearance: none !important;
+  appearance: none !important;
+}
+
+.remove-color-btn {
+  display: none; /* Убираем кнопку удаления, так как удаление будет через режим удаления точек */
+}
+
+/* Стили для sticky контейнера */
+.sticky-controls-container {
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  z-index: 100;
+  padding: 10px 0;
+  margin-bottom: 10px;
+
+}
+
+/* Стили для кнопок выравнивания с иконками */
+.align-btn.left::before {
+  content: "≡";
+  margin-right: 5px;
+}
+
+.align-btn.center::before {
+  content: "≡";
+  margin-right: 5px;
+}
+
+.align-btn.right::before {
+  content: "≡";
+  margin-right: 5px;
+}
+
+@media (max-width: 1080px) {
+  .video-var-content {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .preview-section,
+  .controls-section {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .controls-section {
+    height: 100%;
+    width: 400px;
+    flex-shrink: 0;
+    background: var(--bg);
+    border-radius: 10px;
+    padding: 10px 20px 20px 20px;
+    box-shadow: 0 3px 10px rgba(0,0,0,0.05);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .control-group {
+    width: 100%;
+    max-width: 400px;
+	flex-shrink: 0;
+  }
+
+  .axes-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    min-width: 368px;
+    max-width: 368px;
+  }
+
+  .axis-control {
+    width: 368px !important;
+    min-width: 368px;
+    max-width: 368px;
+  }
+
+  .curve-canvas {
+    width: 348px !important;
+    min-width: 348px;
+    max-width: 348px;
+  }
+
+  #pointModeBtn {
+    width: 368px !important;
+    min-width: 368px;
+    max-width: 368px;
+    margin: 10px 0;
+  }
+
+  .axis-title {
+    text-align: center;
+    width: 100%;
+  }
+}
+
+/* Добавляем стили для canvas в темной теме */
+body.dark-theme .curve-canvas {
+    background: #2d2d2d;
+    border-color: #555;
+}
+
+.curve-canvas {
+    background: transparent !important;
+}
+
+/* Стили для полей ввода значений точек */
+.point-value-input {
+  position: absolute;
+  width: 50px;
+  height: 20px;
+  text-align: center;
+  font-size: 11px;
+  border: 1px solid var(--bg);
+  border-radius: 3px;
+  z-index: 100;
+  display: none;
+}
+
+.point-value-label {
+  position: absolute;
+  font-size: 10px;
+  background: rgba(255, 255, 255, 0.8);
+  padding: 2px 4px;
+  border-radius: 3px;
+  pointer-events: none;
+  z-index: 50;
+  transform: translate(-50%, -100%);
+  margin-top: -5px;
+}
+
+body.dark-theme .point-value-label {
+  background: rgba(45, 45, 45, 0.8);
+  color: white;
+}
+
+/* Обновленные стили для тумблера режима */
+.mode-toggle {
+  position: relative;
+  display: inline-block;
+  width: 240px;
+  height: 34px;
+  border: 1px solid var(--muted);
+  border-radius: 8px;  
+}
+
+.mode-toggle input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-slider {
+  position: absolute;
+  cursor: pointer;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: #f0eee5;
+  transition: .4s;
+  border-radius: 8px;
+  box-shadow: inset 0 0px 0px rgba(0, 0, 0, 0.2);
+}
+
+.toggle-slider:before {
+  position: absolute;
+  content: "";
+  height: 26px;
+  width: 100px;
+  left: 4px;
+  bottom: 3px;
+  background: linear-gradient(90deg, var(--light-accent), var(--accent));
+  transition: .4s;
+  border-radius: 5px;
+
+}
+
+input:checked + .toggle-slider {
+  background-color: #f0eee5;
+}
+
+input:checked + .toggle-slider:before {
+  transform: translateX(130px);
+}
+
+.toggle-labels {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: bold;
+  color: white;
+  pointer-events: none;
+}
+
+.add-label, .delete-label {
+  position: absolute;
+  transition: opacity 0.3s;
+  width: 100px;
+  text-align: center;
+  color: white;
+}
+
+.add-label {
+  bottom: 30px;
+  left: 4px;
+  opacity: 1;
+}
+
+.delete-label {
+  bottom: 30px;
+  right: 4px;
+  opacity: 1;
+}
+
+input:checked ~ .toggle-labels .add-label {
+
+  color: white;
+}
+
+input:checked ~ .toggle-labels .delete-label {
+
+  color: white;
+}
+
+/* Темная тема */
+body.dark-theme .toggle-slider {
+  background-color: #555;
+}
+
+body.dark-theme .toggle-labels {
+  color: #555;
+}
+
+body.dark-theme input:checked + .toggle-slider {
+  background-color: #555;
+}
+
+body.dark-theme input:checked ~ .toggle-labels .delete-label {
+  color: white;
+}
+
+.value-label {
+    position: absolute;
+    cursor: pointer;
+    text-align: center;
+    font-family: Arial, sans-serif;
+    font-size: 10px;
+    color: #000;
+    pointer-events: auto;
+}
+.delete-point-btn {
+    position: absolute;
+    width: 16px;
+    height: 16px;
+    background: white;
+    border: 1px solid var(--bg);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    cursor: pointer;
+    z-index: 10;
+    transform: translate(50%, -50%);
+}
+
+/* Стили для блока настроек видео */
+.video-settings .form-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.video-settings .form-group {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: 1;
+    margin-bottom: 0;
+    background: var(--primary);
+    padding: 8px 12px;
+    border-radius: 6px;
+}
+
+.video-settings .form-group label {
+    margin-bottom: 4;
+    white-space: nowrap;
+    color: var(--text);
+}
+
+.video-settings .form-group input {
+    width: 70px !important;
+    min-width: 70px;
+    margin: 0;
+    text-align: right;
+    background: var(--card);
+    border: 1px solid var(--muted);
+    padding: 4px 6px;
+}
+
+/* Темная тема */
+body.dark-theme .video-settings .form-group {
+    background: var(--dark-primary);
+}
+
+body.dark-theme .video-settings .form-group label {
+    color: var(--dark-text);
+}
+
+body.dark-theme .video-settings .form-group input {
+    background: var(--dark-card);
+    border-color: var(--dark-muted);
+    color: var(--dark-text);
+}
+
+/* Стили для режима удаления на canvas */
+.curve-canvas.delete-mode {
+    cursor: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><line x1="2" y1="2" x2="14" y2="14" stroke="red" stroke-width="2"/><line x1="14" y1="2" x2="2" y2="14" stroke="red" stroke-width="2"/></svg>') 8 8, auto;
+}
+
+.curve-canvas.add-mode {
+    cursor: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><line x1="8" y1="0" x2="8" y2="16" stroke="green" stroke-width="2"/><line x1="0" y1="8" x2="16" y2="8" stroke="green" stroke-width="2"/></svg>') 8 8, auto;
+}
+
+.color-gradient.delete-mode {
+    cursor: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><line x1="2" y1="2" x2="14" y2="14" stroke="red" stroke-width="2"/><line x1="14" y1="2" x2="2" y2="14" stroke="red" stroke-width="2"/></svg>') 8 8, auto;
+}
+
+.color-gradient.add-mode {
+    cursor: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><line x1="8" y1="0" x2="8" y2="16" stroke="green" stroke-width="2"/><line x1="0" y1="8" x2="16" y2="8" stroke="green" stroke-width="2"/></svg>') 8 8, auto;
+}
+
+/* === Rulers (вспомогательные линейки вокруг окна видео) === */
+.preview-wrapper {
+  position: relative; /* уже было, но важно */
+  /* подгоняем контейнер так, чтобы внутри оставалось место для линеек */
+  /* сам размер wrapper будет устанавливаться скриптом (recordingWidth/Height + offset) */
+}
+
+/* Рамки линеек */
+#rulerH, #rulerV {
+  position: absolute;
+  z-index: 60;
+  pointer-events: none; /* чтобы не мешали кликам по canvas */
+  background: transparent;
+}
+
+/* Горизонтальная линейка сверху:
+   отступ слева 20px зарезервирован под вертикальную линейку */
+#rulerH {
+  top: 0;
+  left: 20px;   /* зарезервированная ширина вертикальной линейки */
+  right: 0;
+  height: 20px;  /* высота линейки в CSS-пикселях */
+}
+
+/* Вертикальная линейка слева:
+   отступ сверху 20px зарезервирован под горизонтальную */
+#rulerV {
+  top: 20px;    /* зарезервированная высота горизонтальной линейки */
+  left: 0;
+  bottom: 0;
+  width: 20px;  /* ширина линейки в CSS-пикселях */
+}
+
+/* Сам preview canvas — располагаем внутри с отступом */
+#previewCanvas {
+  position: absolute;
+  top: 20px;   /* отступ вниз, под горизонтальную линейку */
+  left: 20px;  /* отступ вправо, под вертикальную линейку */
+  display: block;
+}
+
+/* Текст подписи (цвет для линий/текста — подтягивает переменные темы) */
+.ruler-label {
+  font-family: Inter, Arial, sans-serif;
+  font-size: 10px;
+  fill: var(--muted);
+}
