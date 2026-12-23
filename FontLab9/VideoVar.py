@@ -224,7 +224,19 @@ class NativeTextRenderer:
             raise RuntimeError(
                 "FontLab did not accept the text through flTextBlock.symbolList()."
             )
+        if glyphs > 0:
+            self.fit_to_viewport()
         return characters, glyphs
+
+    def fit_to_viewport(self) -> None:
+        """Fit the current native text bounds into the embedded viewport."""
+        if self.block is None or self.canvas is None:
+            return
+        if int(_as_float(_read(self.block, "glyphsCount", 0))) <= 0:
+            return
+        bounds = self.block.glyphsBoundsOnCanvas(self.block.editMode)
+        if bounds is not None:
+            self.canvas.zoomTo(bounds.adjusted(-16.0, -16.0, 16.0, 16.0))
 
     def paint(self, painter: Any) -> None:
         """Draw with FontLab's own layout engine into the supplied QPainter."""
@@ -353,6 +365,9 @@ class VideoVarWindow:
                 qt_gui.QWidget.__init__(self, parent)
                 self.setMinimumHeight(190)
 
+            def resizeEvent(self, event: Any) -> None:
+                owner._fit_native_preview()
+
             def paintEvent(self, event: Any) -> None:
                 painter = qt_gui.QPainter(self)
                 try:
@@ -445,6 +460,15 @@ class VideoVarWindow:
         self._render_keyframes()
         self._update_interpolated_preview()
         self._refresh_backend_status()
+
+    def _fit_native_preview(self) -> None:
+        renderer = self._native_renderer
+        if renderer is None:
+            return
+        try:
+            renderer.fit_to_viewport()
+        except Exception as error:
+            self._native_preview_paint_error = error
 
     def _test_native_renderer(self) -> None:
         """Initialize FontLab's native text layout in the embedded preview area."""
