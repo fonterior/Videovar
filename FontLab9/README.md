@@ -19,33 +19,44 @@ menu while a variable font is open.
 The script uses FontLab's own `fontlab` API and bundled `PythonQt`. It does
 not create another QApplication or event loop.
 
-## Current preview scope
+## Current preview scope — 0.2.0-render-probe
 
 - Reads axis tags, names, minimum/default/maximum values from the current font.
 - Lets the user set values and add, update and delete timed keyframes.
 - Interpolates axis values linearly between keyframes.
 - Saves and opens standalone `.vvproj` JSON project files.
-- Does not modify the font's glyph data or save anything into the source font.
+- Does not modify glyph data or save anything into the source font.
+- Probes FontLab's native `flCanvas` + `flTextBlock` rendering path inside a
+  QWidget owned by the VideoVar dialog.
 - Detects an installed `imageio-ffmpeg` backend and the VP9 / H.264 encoders.
 - Can write a short synthetic test video to check the encoder installation.
 
-The visible preview is still a numeric interpolation readout. The final design
-requires a rendered text preview inside the VideoVar window itself. It must not
-ask users to open a separate Metrics, Text, or Preview panel.
+### Native renderer smoke test
 
-## Native preview integration research
+Run `VideoVar.py` from FontLab's Scripts menu with a font open, then click
+**Test native renderer**. The experimental path creates a detached
+`flCanvas`, assigns the in-dialog preview widget to its `viewPort`, initializes
+an `flTextBlock`, sends text through `fgSymbolList.setString()`, and paints
+with `flTextBlock.drawContent()`.
 
-The FontLab API exposes `fgSymbolList.setString()` for text content and
-`fgSymbol.setLocation()` / `flGlyphInfo.setLocation()` for per-occurrence
-variation locations. `flTextBlock` exposes a mutable `symbolList()` and
-`drawContent()`, but it is a canvas-oriented model. Its documented
-`init(flCanvas)` attaches it to a FontLab canvas, so an external Metrics/Text
-window is not an acceptable final workflow.
+The test is deliberately contained in VideoVar: it does not ask the user to
+open Glyph, Metrics, Text, or Preview windows, and it does not register a
+canvas with the workspace. The source font is not edited. This is an API
+smoke test, not yet a finished animation renderer; actual display inside
+FontLab still needs to be confirmed by running it in the host application.
 
-FontLab also has a native Preview panel widget. Its availability and safe
-embedding into the VideoVar dialog, including per-layer variation control,
-must be verified before it is used. VideoVar should reuse native rendering,
-not move the user into another panel.
+## Native rendering research
+
+The official API documents `flCanvas.createInstance()`, its writable
+`viewPort` QWidget property, `flTextBlock.init(flCanvas)`, and
+`flTextBlock.drawContent(QPainter, flCanvas, QRectF)`. The symbol-list API
+documents `fgSymbolList.setString()`; per-occurrence overrides are available
+through `fgSymbol.setLocation()` and `flGlyphInfo.setLocation()`.
+
+The separate `FontPreviewWidget` in FontLab's Preview panel remains an
+alternative, but the VideoVar implementation is currently testing the
+detached-canvas route first. It avoids moving or altering the user's Preview
+panel.
 
 ## Not implemented yet
 
