@@ -1,5 +1,5 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.3.9-fontlab9-ui
+# Version: 0.3.12-fontlab9-ui
 # SPDX-License-Identifier: MIT
 """VideoVar for FontLab 9.
 
@@ -18,13 +18,12 @@ from __future__ import annotations
 import json
 import math
 import os
-import struct
 import sys
 import traceback
 from typing import Any, Callable
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.3.9-fontlab9-ui"
+APP_VERSION = "0.3.12-fontlab9-ui"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 2
@@ -152,34 +151,19 @@ def _font_path(font: Any) -> str:
 
 
 
-def _font_units_per_em(font: Any) -> float:
-    """Read unitsPerEm from the sfnt head table without changing FontLab state."""
-    path = _font_path(font)
-    if not path or not os.path.isfile(path):
-        return 1000.0
+def _make_location(fl: Any, values: dict[str, float]) -> Any:
+    """Build a new flLocation from {axis short name: value}.
+
+    The API reference lists only flLocation() and flLocation(flLocation), with
+    item assignment, so use that if the dict form is rejected.
+    """
     try:
-        with open(path, "rb") as stream:
-            data = stream.read()
-        base = 0
-        if data[:4] == b"ttcf":
-            if len(data) < 16:
-                return 1000.0
-            base = struct.unpack_from(">I", data, 12)[0]
-        if len(data) < base + 12:
-            return 1000.0
-        count = struct.unpack_from(">H", data, base + 4)[0]
-        for i in range(count):
-            off = base + 12 + i * 16
-            if off + 16 > len(data):
-                break
-            tag = data[off:off + 4]
-            table_offset = struct.unpack_from(">I", data, off + 8)[0]
-            if tag == b"head" and table_offset + 20 <= len(data):
-                upm = struct.unpack_from(">H", data, table_offset + 18)[0]
-                return float(upm) if upm else 1000.0
+        return fl.flLocation(values)
     except Exception:
-        pass
-    return 1000.0
+        location = fl.flLocation()
+        for key, value in values.items():
+            location[key] = value
+        return location
 
 
 def _kerning_object_name(value: Any) -> str:
@@ -279,15 +263,15 @@ class CurveEditor:
     """Small interactive curve canvas. The caller owns the point list."""
     def __init__(self, owner: Any, points: list[dict[str, Any]], kind: str,
                  minimum: float, maximum: float, default: float,
-                 width: int = 348, height: int = 120) -> None:
+                 height: int = 150) -> None:
         self.owner, self.points, self.kind = owner, points, kind
         self.minimum, self.maximum, self.default = minimum, maximum, default
-        self.width, self.height = width, height
+        self.height = height
         class CurveWidget(owner.gui.QWidget):
             def __init__(self, editor: Any) -> None:
                 owner.gui.QWidget.__init__(self)
                 self.editor = editor
-                self.setFixedSize(editor.width, editor.height)
+                self.setMinimumWidth(300); self.setFixedHeight(editor.height)
                 self.setMouseTracking(True)
             def paintEvent(self, event: Any) -> None:
                 self.editor._paint_event()
@@ -302,6 +286,40 @@ class CurveEditor:
         self.widget = CurveWidget(self)
         self.selected: int | None = None
         self.dragging = False
+
+    @property
+    def width(self) -> int:
+        return int(_num(_read(self.widget, "width", 348), 348))
+
+    def _label_rect(self, point: dict[str, Any]) -> tuple[int, int, int, int]:
+        x, y = self._coords(point)
+        w, h = 48, 15
+        left = _clamp(x - w / 2, 1, self.width - w - 1)
+        top = y - 8 - h
+        if top < 1:
+            top = y + 8
+        return int(left), int(top), w, h
+
+    def _label_text(self, point: dict[str, Any]) -> str:
+        v = _num(point.get("v"), self.default)
+        if self.kind == "alpha":
+            return "%.0f%%" % (v * 100.0)
+        return ("%.2f" if self.maximum - self.minimum <= 10 else "%.0f") % v
+
+    def _edit_value(self, index: int) -> None:
+        gui = self.owner.gui
+        k = 100.0 if self.kind == "alpha" else 1.0
+        dialog = gui.QInputDialog(self.owner.window)
+        dialog.setWindowTitle("Значение точки")
+        dialog.setLabelText("Значение (%g … %g):" % (self.minimum * k, self.maximum * k))
+        dialog.setInputMode(gui.QInputDialog.DoubleInput)
+        dialog.setDoubleDecimals(2)
+        dialog.setDoubleRange(self.minimum * k, self.maximum * k)
+        dialog.setDoubleValue(_num(self.points[index].get("v"), self.default) * k)
+        if dialog.exec_():
+            self.points[index]["v"] = _num(_read(dialog, "doubleValue")) / k
+            self.selected = index
+            self._changed()
 
     def _coords(self, point: dict[str, Any]) -> tuple[float, float]:
         x = 8 + _num(point.get("t")) * (self.width - 16)
@@ -328,12 +346,17 @@ class CurveEditor:
                 self.points.pop(hit)
                 self._changed()
             return
+        if hit is None:
+            for i in reversed(range(len(self.points))):
+                left, top, w, h = self._label_rect(self.points[i])
+                px, py = self._coords(self.points[i])
+                if (left <= x <= left + w and top <= y <= top + h) or (px - x) ** 2 + (py - y) ** 2 < 18 ** 2:
+                    self._edit_value(i)
+                    return
         if hit is not None:
             self.selected, self.dragging = hit, True
         else:
             value = self._value(x, y)
-            if any((self._coords(point)[0] - x) ** 2 + (self._coords(point)[1] - y) ** 2 < 18 ** 2 for point in self.points):
-                return
             self.points.append(value)
             self.points.sort(key=lambda point: _num(point.get("t")))
             self.selected = min(range(len(self.points)), key=lambda i: abs(_num(self.points[i].get("t")) - value["t"]))
@@ -348,9 +371,10 @@ class CurveEditor:
             value["t"] = 0.0
         elif self.selected == len(self.points) - 1:
             value["t"] = 1.0
-        self.points[self.selected].update(value)
+        dragged = self.points[self.selected]
+        dragged.update(value)
         self.points.sort(key=lambda point: _num(point.get("t")))
-        self.selected = min(range(len(self.points)), key=lambda i: abs(_num(self.points[i].get("t")) - value["t"]))
+        self.selected = next(i for i, point in enumerate(self.points) if point is dragged)
         self._changed()
 
     def _release_event(self, ev: Any) -> None:
@@ -362,19 +386,10 @@ class CurveEditor:
             return
         x, y = _num(_read(ev, "x")), _num(_read(ev, "y"))
         index = min(range(len(self.points)), key=lambda i: (self._coords(self.points[i])[0] - x) ** 2 + (self._coords(self.points[i])[1] - y) ** 2)
-        current = _num(self.points[index].get("v"), self.default)
-        result = self.owner.gui.QInputDialog.getDouble(
-            self.owner.window, "Значение точки", "Значение:",
-            current, self.minimum, self.maximum, 3
-        )
-        if isinstance(result, (tuple, list)):
-            value, ok = result[0], bool(result[1]) if len(result) > 1 else False
-        else:
-            value, ok = result, True
-        if ok:
-            self.points[index]["v"] = _clamp(_num(value, current), self.minimum, self.maximum)
-            self.selected = index
-            self._changed()
+        px, py = self._coords(self.points[index])
+        if (px - x) ** 2 + (py - y) ** 2 <= 9 ** 2:
+            self.dragging = False
+            self._edit_value(index)
 
     def _changed(self) -> None:
         self.paint()
@@ -401,14 +416,19 @@ class CurveEditor:
         for a, b in zip(pts, pts[1:]):
             ax, ay = self._coords(a); bx, by = self._coords(b)
             p.drawLine(int(ax), int(ay), int(bx), int(by))
+        play_x = int(8 + self.owner.current_time / max(0.001, self.owner.duration) * (self.width - 16))
+        p.setPen(self.owner.gui.QPen(self.owner.gui.QColor("#e05252"), 1))
+        p.drawLine(play_x, 0, play_x, self.height)
         for i, point in enumerate(pts):
             x, y = self._coords(point)
             p.setBrush(self.owner.gui.QBrush(self.owner.gui.QColor(c["point"])))
             p.setPen(self.owner.gui.QPen(self.owner.gui.QColor(c["point_border"]), 2 if i == self.selected else 1))
             p.drawEllipse(self.owner.core.QPointF(x, y), 5.0, 5.0)
-            p.setPen(self.owner.gui.QPen(self.owner.gui.QColor(c["muted"])))
-            label = ("%.0f%%" % (_num(point.get("v")) * 100.0)) if self.kind == "alpha" else ("%.0f" % _num(point.get("v")))
-            p.drawText(int(x - 18), int(y - 8), 36, 12, self.owner.core.Qt.AlignHCenter, label)
+        for point in pts:
+            left, top, w, h = self._label_rect(point)
+            p.fillRect(left + 4, top, w - 8, h, self.owner.gui.QColor(c["panel2"]))
+            p.setPen(self.owner.gui.QPen(self.owner.gui.QColor(c["text"])))
+            p.drawText(left, top, w, h, self.owner.core.Qt.AlignCenter, self._label_text(point))
         p.end()
 
     def replace_points(self, points: list[dict[str, Any]]) -> None:
@@ -424,7 +444,7 @@ class ColorCurveEditor:
             def __init__(self, editor: Any) -> None:
                 owner.gui.QWidget.__init__(self)
                 self.editor = editor
-                self.setFixedSize(348, 48)
+                self.setMinimumWidth(300); self.setFixedHeight(48)
                 self.setMouseTracking(True)
             def paintEvent(self, event: Any) -> None:
                 self.editor._paint_event()
@@ -435,14 +455,18 @@ class ColorCurveEditor:
         self.widget = ColorWidget(self)
         self.selected = 0
 
+    @property
+    def span(self) -> int:
+        return int(_num(_read(self.widget, "width", 348), 348)) - 16
+
     def paint(self) -> None:
         self.widget.update()
 
     def _paint_event(self) -> None:
         p = self.owner.gui.QPainter(self.widget)
-        p.fillRect(0, 0, 348, 48, self.owner.gui.QColor(self.owner.colors["panel2"]))
+        p.fillRect(0, 0, self.span + 16, 48, self.owner.gui.QColor(self.owner.colors["panel2"]))
         pts = sorted(self.points, key=lambda q: _num(q.get("t")))
-        grad = self.owner.gui.QLinearGradient(8, 0, 340, 0)
+        grad = self.owner.gui.QLinearGradient(8, 0, 8 + self.span, 0)
         if pts:
             for q in pts:
                 grad.setColorAt(_clamp(_num(q.get("t")), 0, 1), self.owner.gui.QColor(str(q.get("color", "#000000"))))
@@ -450,9 +474,9 @@ class ColorCurveEditor:
             grad.setColorAt(0, self.owner.gui.QColor("#202020")); grad.setColorAt(1, self.owner.gui.QColor("#202020"))
         p.setPen(self.owner.gui.QPen(self.owner.gui.QColor(self.owner.colors["border"])))
         p.setBrush(self.owner.gui.QBrush(grad))
-        p.drawRoundedRect(8, 13, 332, 14, 3, 3)
+        p.drawRoundedRect(8, 13, self.span, 14, 3, 3)
         for i, q in enumerate(pts):
-            x = 8 + _num(q.get("t")) * 332
+            x = 8 + _num(q.get("t")) * self.span
             p.setBrush(self.owner.gui.QBrush(self.owner.gui.QColor(str(q.get("color", "#000000")))))
             p.setPen(self.owner.gui.QPen(self.owner.gui.QColor(self.owner.colors["text"] if i == self.selected else self.owner.colors["border"]), 2 if i == self.selected else 1))
             p.drawEllipse(self.owner.core.QPointF(x, 20), 6, 6)
@@ -462,7 +486,7 @@ class ColorCurveEditor:
         x = _num(_read(ev, "x"))
         idx = None
         for i, q in enumerate(self.points):
-            px = 8 + _num(q.get("t")) * 332
+            px = 8 + _num(q.get("t")) * self.span
             if abs(px - x) <= 10:
                 idx = i; break
         if self.owner.delete_mode:
@@ -471,7 +495,7 @@ class ColorCurveEditor:
                 self.paint(); self.owner.update_preview(); self.owner.save_active_layer()
             return
         if idx is None:
-            t = _clamp((x - 8) / 332, 0, 1)
+            t = _clamp((x - 8) / self.span, 0, 1)
             color = _interp_color(self.points, t)
             self.points.append({"t": t, "color": color})
             self.points.sort(key=lambda q: _num(q.get("t")))
@@ -484,7 +508,7 @@ class ColorCurveEditor:
     def _double(self, ev: Any) -> None:
         if not self.points: return
         x = _num(_read(ev, "x"))
-        self.selected = min(range(len(self.points)), key=lambda i: abs(8 + _num(self.points[i].get("t")) * 332 - x))
+        self.selected = min(range(len(self.points)), key=lambda i: abs(8 + _num(self.points[i].get("t")) * self.span - x))
         color = self.owner.gui.QColorDialog.getColor(self.owner.gui.QColor(str(self.points[self.selected].get("color", "#000000"))), self.owner.window, "Цвет точки")
         if color.isValid():
             self.points[self.selected]["color"] = color.name()
@@ -543,194 +567,33 @@ class PreviewWidget:
         self.dragging = False
         self.owner.save_active_layer()
 
-    def _preview_layer_path(self, glyph_layer: Any, package: Any,
-                             location: Any, stack: tuple[Any, ...] = (),
-                             depth: int = 0) -> Any:
-        """Build one glyph-space path while keeping component references live.
+    def _preview_glyph_path(self, glyph_layer: Any) -> Any:
+        """Build the outline of an interpolated layer in glyph coordinates.
 
-        The layer is already interpolated at the requested variation location.
-        For each component, resolve its source glyph and read the component's
-        own transform matrix from the interpolated flShape/GlyphComponent.
-        This preserves per-master XY movement: no offsets are inferred from
-        sidebearings and no component is decomposed or modified.
+        The interpolated layer already holds component outlines in
+        includesList and their XY placement in shape.transform, so source
+        glyphs are not looked up (findShapeRoot returns None here).
         """
         path = self.owner.gui.QPainterPath()
-        if glyph_layer is None or depth > 20:
-            return path
-
-        try:
-            shapes = list(_read(glyph_layer, "shapes", []) or [])
-        except Exception:
-            shapes = []
-
-        for shape in shapes:
-            sub_path = self._preview_shape_path(
-                shape, package, location, stack, depth
-            )
-            if sub_path is not None and not sub_path.isEmpty():
-                path.addPath(sub_path)
-
+        for shape in list(glyph_layer.shapes):
+            path.addPath(self._preview_shape_path(shape, 0))
         return path
 
-    def _preview_shape_path(self, shape: Any, package: Any, location: Any,
-                            stack: tuple[Any, ...], depth: int) -> Any:
-        """Resolve one simple shape, group, or component without editing it."""
-        if shape is None or depth > 20:
-            return None
-
-        shape_data = _read(shape, "shapeData", None)
-        component = _read(shape, "component", None)
-
-        component_name = str(
-            _read(shape_data, "componentGlyph", "") or ""
-        ).strip()
-        is_component = (
-            bool(_read(shape, "isComponent", False))
-            or bool(_read(shape_data, "isComponent", False))
-            or bool(component_name)
-            or component is not None
-        )
-
-        if is_component:
-            # Resolve the source glyph through FontLab's package relationship.
-            # This avoids guessing glyph names/IDs and follows the exact source
-            # referenced by this component instance.
-            source_glyph = None
-            find_root = getattr(package, "findShapeRoot", None)
-            if callable(find_root) and shape_data is not None:
-                try:
-                    source_glyph = find_root(shape_data)
-                except Exception:
-                    source_glyph = None
-
-            if source_glyph is None:
-                return None
-
-            source_id = _read(
-                source_glyph, "fgGlyphId",
-                _read(source_glyph, "glyphName", _read(source_glyph, "name", ""))
-            )
-            try:
-                source_key = int(source_id)
-            except Exception:
-                source_key = str(source_id or "")
-            if source_key in stack:
-                return None
-
-            # A non-empty componentLayer explicitly pins the source layer.
-            # Otherwise interpolate the source glyph at the same live location
-            # as the host glyph, so source outlines also follow the axes.
-            source_layer_name = str(
-                _read(shape_data, "componentLayer", "") or ""
-            ).strip()
-            source_layer = None
-            if source_layer_name:
-                try:
-                    source_layer = source_glyph.findLayer(source_layer_name)
-                except Exception:
-                    source_layer = None
-
-            if source_layer is None:
-                try:
-                    source_layer = source_glyph.interpolateInstance(
-                        location, False
-                    )
-                except Exception:
-                    source_layer = None
-
-            if source_layer is None:
-                return None
-
-            source_path = self._preview_layer_path(
-                source_layer, package, location,
-                stack + (source_key,), depth + 1
-            )
-            if source_path is None or source_path.isEmpty():
-                return None
-
-            # The component occurrence owns the XY offset. Prefer the explicit
-            # GlyphComponent.transform used by FontLab's Component controls;
-            # older builds expose the same occurrence matrix as flShape.transform.
-            component_transform = _read(component, "transform", None)
-            if component_transform is None:
-                component_transform = _read(shape, "transform", None)
-            if component_transform is not None:
-                try:
-                    source_path = source_path.transformed(component_transform)
-                except Exception:
-                    return None
-            return source_path
-
-        is_composite = (
-            bool(_read(shape, "isComposite", False))
-            or bool(_read(shape_data, "isComposite", False))
-        )
-        if is_composite:
-            result = self.owner.gui.QPainterPath()
-            children = _read(shape, "includesList", None)
-            if children is None:
-                children = _read(shape_data, "includesList", [])
-            for child in list(children or []):
-                child_path = self._preview_shape_path(
-                    child, package, location, stack, depth + 1
-                )
-                if child_path is not None and not child_path.isEmpty():
-                    result.addPath(child_path)
-
-            group_transform = _read(shape, "transform", None)
-            if group_transform is not None and not result.isEmpty():
-                try:
-                    result = result.transformed(group_transform)
-                except Exception:
-                    return None
-            return result
-
-        # Plain contours belong to this shape. Apply its element transform,
-        # which is separate from the contour's stored local coordinates.
-        result = self.owner.gui.QPainterPath()
-        contours = _read(shape, "getContours", None)
-        if contours is None:
-            contours = _read(shape, "contours", [])
-        for contour in list(contours or []):
-            try:
-                result.addPath(contour.path())
-            except Exception:
-                continue
-
-        element_transform = _read(shape, "transform", None)
-        if element_transform is not None and not result.isEmpty():
-            try:
-                result = result.transformed(element_transform)
-            except Exception:
-                return None
-        return result
-
-    def _preview_plain_contours(self, glyph_layer: Any) -> list[Any]:
-        """Return the layer's ordinary contours as a non-destructive fallback."""
-        try:
-            return list(glyph_layer.getContours())
-        except Exception:
-            return []
-
-    def _preview_glyph_path(self, glyph: Any, glyph_layer: Any,
-                            package: Any, location: Any) -> Any:
-        """Return the current-location outline with live component XY offsets."""
-        if glyph is None or glyph_layer is None:
-            return None
-        glyph_id = _read(
-            glyph, "fgGlyphId", _read(glyph, "glyphName", _read(glyph, "name", ""))
-        )
-        try:
-            root_key = int(glyph_id)
-        except Exception:
-            root_key = str(glyph_id or "")
-        try:
-            path = self._preview_layer_path(
-                glyph_layer, package, location, (root_key,), 0
-            )
-            return None if path is None or path.isEmpty() else path
-        except Exception:
-            return None
+    def _preview_shape_path(self, shape: Any, depth: int) -> Any:
+        """Resolve one contour shape, group or component without editing it."""
+        path = self.owner.gui.QPainterPath()
+        if depth > 20:
+            return path
+        children = list(_read(shape, "includesList", None) or [])
+        if children:
+            for child in children:
+                path.addPath(self._preview_shape_path(child, depth + 1))
+        else:
+            for contour in list(shape.getContours()):
+                path.addPath(contour.path())
+        transform = _read(shape, "transform", None)
+        # QPainterPath has no transformed(); QTransform.map() does this.
+        return path if transform is None else transform.map(path)
 
     def _kerning_data(self, font: Any, package: Any) -> tuple[Any, dict[tuple[str, str], float]]:
         cache = getattr(self, "_kerning_cache", None)
@@ -781,7 +644,6 @@ class PreviewWidget:
             return
 
         short_location = {}
-        tag_location = {}
         for axis in layer.get("axes", []):
             tag = str(axis.get("tag", "") or "").strip()
             if not tag:
@@ -798,17 +660,13 @@ class PreviewWidget:
             canonical_short = str(_read(axis_object, "shortName", short) or short).strip()
             canonical_tag = str(_read(axis_object, "tag", tag) or tag).strip()
             short_location[canonical_short or canonical_tag] = value
-            tag_location[canonical_tag or tag] = value
 
         location = None
         if short_location:
             try:
-                location = fl.flLocation(short_location)
-            except Exception:
-                try:
-                    location = fl.flLocation(tag_location)
-                except Exception:
-                    location = None
+                location = _make_location(fl, short_location)
+            except Exception as error:
+                self.owner.status_label.setText("Оси не применены: " + str(error))
         if location is None:
             try:
                 location = package.location()
@@ -833,7 +691,7 @@ class PreviewWidget:
                                   str(_read(glyph, "name", "") or "")))
 
         kerning, kerning_lookup = self._kerning_data(font, package)
-        upm = _font_units_per_em(font)
+        upm = _num(_read(package, "upm", 1000.0), 1000.0) or 1000.0
         scale = size / max(upm, 1.0)
 
         # Apply native FontLab pair kerning before placing the next glyph.
@@ -865,28 +723,16 @@ class PreviewWidget:
         for glyph, glyph_layer, char, advance_pos, advance in widths:
             if glyph_layer is None:
                 continue
-            # Prefer FontLab's occurrence-aware outline tree. Unlike a
-            # decomposed layer snapshot, it resolves component placement at
-            # this exact variation location for every preview refresh.
-            combined_path = self._preview_glyph_path(glyph, glyph_layer, package, location)
-            if combined_path is None:
-                # Safe non-destructive fallback for ordinary, non-composite
-                # outlines on FontLab builds lacking the info-tree query.
-                contours = self._preview_plain_contours(glyph_layer)
-                if not contours:
-                    continue
-                combined_path = self.owner.gui.QPainterPath()
-                try:
-                    combined_path.setFillRule(self.owner.core.Qt.WindingFill)
-                except Exception:
-                    pass
-                for contour in contours:
-                    try:
-                        combined_path.addPath(contour.path())
-                    except Exception:
-                        continue
+            try:
+                combined_path = self._preview_glyph_path(glyph_layer)
+            except Exception as error:
+                self.owner.status_label.setText("Ошибка контура %s: %s" % (char, error))
+                continue
             if combined_path.isEmpty():
                 continue
+            # Qt defaults to even-odd filling, which punches holes where
+            # contours or components overlap. Fonts use non-zero winding.
+            combined_path.setFillRule(self.owner.core.Qt.WindingFill)
             glyph_saved = False
             try:
                 # Fill a combined path once so counters remain holes; a pen-only
@@ -913,7 +759,7 @@ class PreviewWidget:
         owner = self.owner
         p = owner.gui.QPainter(self.widget)
         p.setRenderHint(owner.gui.QPainter.Antialiasing, True)
-        p.fillRect(self.widget.rect, owner.gui.QColor(owner.colors["panel2"]))
+        p.fillRect(_read(self.widget, "rect"), owner.gui.QColor(owner.colors["panel2"]))
         pad = 20
         width = owner.recording_width
         height = owner.recording_height
@@ -954,14 +800,18 @@ class PreviewWidget:
         p.restore()
         # rulers around the frame
         p.setPen(owner.gui.QPen(owner.gui.QColor(owner.colors["muted"])))
-        for x in range(0, width + 1, 100):
+        step = 100
+        while step * fit < 40:
+            step *= 2
+        for x in range(0, width + 1, step):
             xx = left + x * fit
             p.drawLine(int(xx), int(top - 9), int(xx), int(top - 2))
-            p.drawText(int(xx + 2), int(top - 11), str(x))
-        for y in range(0, height + 1, 100):
+            p.drawText(int(xx - 32 if xx + 34 > _num(_read(self.widget, "width", 1)) else xx + 2), int(top - 11), str(x))
+        align = owner.core.Qt.AlignRight | owner.core.Qt.AlignVCenter
+        for y in range(0, height + 1, step):
             yy = top + y * fit
             p.drawLine(int(left - 9), int(yy), int(left - 2), int(yy))
-            p.drawText(int(left - 20), int(yy + 4), str(y))
+            p.drawText(int(left - 52), int(yy - 8), 40, 16, align, str(y))
         p.end()
 
 
@@ -983,7 +833,10 @@ class VideoVarWindow:
         self.playing = False
         self._timer = self.core.QTimer()
         self._timer.timeout.connect(self._tick)
-        self.window = gui.QDialog(None, core.Qt.Window)
+        class MainDialog(gui.QDialog):
+            def keyPressEvent(self, event: Any) -> None:
+                event.ignore()
+        self.window = MainDialog(None, core.Qt.Window)
         self.window.setWindowTitle("VideoVar — FontLab 9")
         self.window.setAttribute(core.Qt.WA_DeleteOnClose, True)
         self.window.setAttribute(core.Qt.WA_QuitOnClose, False)
@@ -1052,17 +905,21 @@ class VideoVarWindow:
         self.progress = self.gui.QProgressBar()
         self.progress.setVisible(False)
         left_layout.addWidget(self.progress)
-        root.addWidget(left, 1)
+        splitter = self.gui.QSplitter(self.core.Qt.Horizontal)
+        root.addWidget(splitter)
+        splitter.addWidget(left)
         # Right side: same control groups and order as videovar.html.
         scroll = self.gui.QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setMinimumWidth(430); scroll.setMaximumWidth(470)
+        scroll.setMinimumWidth(430)
         panel = self.gui.QWidget()
         self.panel_layout = self.gui.QVBoxLayout(panel)
         self.panel_layout.setContentsMargins(2, 2, 2, 2)
         self.panel_layout.setSpacing(9)
         scroll.setWidget(panel)
-        root.addWidget(scroll)
+        splitter.addWidget(scroll)
+        splitter.setStretchFactor(0, 1)
+        splitter.setSizes([850, 600])
 
         _, layer_layout = self._group("Слои", self.panel_layout)
         self.layers_host = self.gui.QWidget()
@@ -1204,6 +1061,7 @@ class VideoVarWindow:
         if len(self.layers) <= 1:
             self.status_label.setText("Нельзя удалить последний слой."); return
         self.layers.pop(index)
+        if index < self.active_index: self.active_index -= 1
         self.active_index = min(self.active_index, len(self.layers) - 1)
         self._render_layers(); self._load_layer_controls(); self.update_preview()
 
@@ -1233,12 +1091,13 @@ class VideoVarWindow:
         self.size_curve = CurveEditor(self, layer["size"], "size", 1.0, 1000.0, 50.0); self.size_layout.addWidget(self.size_curve.widget); self.size_curve.paint()
         self.x_curve = CurveEditor(self, layer["x_offset"], "x", -2000.0, 2000.0, 0.0); self.x_layout.addWidget(self.x_curve.widget); self.x_curve.paint()
         self.y_curve = CurveEditor(self, layer["y_offset"], "y", -2000.0, 2000.0, 0.0); self.y_layout.addWidget(self.y_curve.widget); self.y_curve.paint()
+        self.axis_editors = []
         for axis in layer.get("axes", []):
             tag = axis["tag"]
             box = self.gui.QGroupBox("%s (%s)  [%g … %g]" % (axis.get("name", tag), tag, axis["min"], axis["max"]))
             lay = self.gui.QVBoxLayout(box); lay.setContentsMargins(6, 7, 6, 6)
             curve = CurveEditor(self, layer["axis_curves"].setdefault(tag, [{"t":0,"v":axis["default"]},{"t":1,"v":axis["default"]}]), tag, axis["min"], axis["max"], axis["default"])
-            lay.addWidget(curve.widget); curve.paint(); self.axes_layout.addWidget(box)
+            lay.addWidget(curve.widget); curve.paint(); self.axes_layout.addWidget(box); self.axis_editors.append(curve)
         if not layer.get("axes"):
             self.axes_layout.addWidget(self._label("У выбранного шрифта нет вариативных осей."))
 
@@ -1249,14 +1108,26 @@ class VideoVarWindow:
         names = [_font_label(f) for f in self.fonts]
         current = self.active_layer().get("font") if self.active_layer() else None
         current_ix = next((i for i, f in enumerate(self.fonts) if f is current), 0)
-        value, ok = self.gui.QInputDialog.getItem(self.window, "Шрифт слоя", "Выберите один из открытых в FontLab шрифтов:", names, current_ix, False)
-        if not ok: return
-        ix = names.index(str(value))
+        dialog = self.gui.QInputDialog(self.window)
+        dialog.setWindowTitle("Шрифт слоя"); dialog.setLabelText("Выберите один из открытых в FontLab шрифтов:")
+        dialog.setComboBoxItems(names); dialog.setTextValue(names[current_ix])
+        if not dialog.exec_(): return
+        ix = names.index(str(_read(dialog, "textValue")))
         layer = self.active_layer()
         if layer is None: return
+        old_defaults = {a["tag"]: a["default"] for a in layer.get("axes", [])}
+        curves = dict(layer.get("axis_curves", {}))
         layer["font"] = self.fonts[ix]; layer["font_path"] = _font_path(self.fonts[ix])
         layer["axes"] = self._font_axes(self.fonts[ix])
-        layer["axis_curves"] = {a["tag"]:[{"t":0.0,"v":a["default"]},{"t":1.0,"v":a["default"]}] for a in layer["axes"]}
+        for a in layer["axes"]:
+            tag, default = a["tag"], a["default"]
+            points = curves.get(tag) or []
+            old = old_defaults.get(tag)
+            untouched = old is not None and all(abs(_num(p.get("v")) - old) < 1e-6 for p in points)
+            if not points or untouched:
+                points = [{"t": 0.0, "v": default}, {"t": 1.0, "v": default}]
+            curves[tag] = [{"t": p["t"], "v": _clamp(_num(p.get("v"), default), a["min"], a["max"])} for p in points]
+        layer["axis_curves"] = curves
         self._load_layer_controls(); self.update_preview(); self.status_label.setText("Шрифт слоя изменён.")
 
     def set_alignment(self, key: str) -> None:
@@ -1319,11 +1190,18 @@ class VideoVarWindow:
         if hasattr(self, "preview"):
             self.time_label.setText("%.2f с" % self.current_time)
             self.preview.widget.update()
+        for name in ("alpha_curve", "size_curve", "x_curve", "y_curve", "color_curve"):
+            curve = getattr(self, name, None)
+            if curve is not None:
+                curve.paint()
+        for curve in getattr(self, "axis_editors", []):
+            curve.paint()
 
     def toggle_play(self) -> None:
         if self.playing: self._stop(); return
         self.duration = max(0.1, _num(_read(self.duration_spin, "value", 5.0), 5.0))
-        self.playing = True; self.start_ms = _num(self.core.QDateTime.currentMSecsSinceEpoch())
+        if self.current_time >= self.duration: self.current_time = 0.0
+        self.playing = True; self.start_ms = _num(self.core.QDateTime.currentMSecsSinceEpoch()) - self.current_time * 1000.0
         self.play_button.setText("Остановить"); self._timer.start(16)
 
     def _tick(self) -> None:
@@ -1455,10 +1333,10 @@ class VideoVarWindow:
         try:
             writer = imageio_ffmpeg.write_frames(str(path), (self.recording_width, self.recording_height), fps=fps, codec="libvpx-vp9", pix_fmt_in="rgb24", pix_fmt_out="yuv420p", macro_block_size=1, ffmpeg_log_level="error", output_params=["-crf", "30", "-b:v", "0"])
             writer.send(None)
-            for i in range(frames + 1):
-                t = duration * i / frames
+            for i in range(frames):
+                t = duration * i / max(1, frames - 1)
                 frame = self._render_to_image(t)
-                writer.send(self._image_bytes(frame)); self.progress.setValue(i)
+                writer.send(self._image_bytes(frame)); self.progress.setValue(i + 1)
                 self.gui.QApplication.processEvents()
             writer.close(); writer = None
             if not os.path.exists(str(path)) or os.path.getsize(str(path)) <= 0: raise RuntimeError("FFmpeg не создал видеофайл.")
