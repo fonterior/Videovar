@@ -25,32 +25,33 @@ not create another QApplication or event loop.
 - Lets the user set values and add, update and delete timed keyframes.
 - Interpolates axis values linearly between keyframes.
 - Saves and opens standalone `.vvproj` JSON project files.
-- Adds an independent native `flTextBlock` to the active FontLab canvas.
-- Uses FontLab's own text-layout engine and rendered glyph occurrences.
-- Applies an `flLocation` through `flGlyphInfo.setLocation()` to each rendered
-  glyph occurrence. This does not change the font's global variation location
-  or source glyph data.
+- Does not modify the font's glyph data or save anything into the source font.
 - Detects an installed `imageio-ffmpeg` backend and the VP9 / H.264 encoders.
 - Can write a short synthetic test video to check the encoder installation.
 
-## Connect the native preview
+The visible preview is still a numeric interpolation readout. The final design
+requires a rendered text preview inside the VideoVar window itself. It must not
+ask users to open a separate Metrics, Text, or Preview panel.
 
-1. Open a spare Glyph Window for the current font.
-2. Switch it to Text mode (`T`) or Metrics mode (`M`).
-3. Make that FontLab canvas active.
-4. In VideoVar, click **Connect active FontLab window**.
+## Native preview integration research
 
-VideoVar adds a separate text block to the selected canvas. It does not replace
-the existing text block. Click **Remove native preview** or close VideoVar to
-remove only the temporary VideoVar block.
+The FontLab API exposes `fgSymbolList.setString()` for text content and
+`fgSymbol.setLocation()` / `flGlyphInfo.setLocation()` for per-occurrence
+variation locations. `flTextBlock` exposes a mutable `symbolList()` and
+`drawContent()`, but it is a canvas-oriented model. Its documented
+`init(flCanvas)` attaches it to a FontLab canvas, so an external Metrics/Text
+window is not an acceptable final workflow.
+
+FontLab also has a native Preview panel widget. Its availability and safe
+embedding into the VideoVar dialog, including per-layer variation control,
+must be verified before it is used. VideoVar should reuse native rendering,
+not move the user into another panel.
 
 ## Not implemented yet
 
-The preview currently uses one text layer and linear interpolation. Multiple
-independently animated text layers, editable animation curves, composited
-backgrounds, and export of the actual native FontLab preview to WebM/MP4 are
-not implemented yet. The encoder test still writes synthetic frames; it does
-not record the native canvas.
+The preview does not yet render text, manage multiple independently animated
+text layers, draw editable animation curves, composite backgrounds, or export
+the actual VideoVar animation. The encoder test still writes synthetic frames.
 
 ## Optional video backend
 
