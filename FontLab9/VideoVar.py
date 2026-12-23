@@ -1,17 +1,16 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.3.0-preview
+# Version: 0.1.0-preview
 # SPDX-License-Identifier: MIT
-"""VideoVar for FontLab 9 — native text-layout integration preview.
+"""VideoVar for FontLab 9 — first integration prototype.
 
-The script reads the active font's axes, manages timed keyframes, and adds an
-independent flTextBlock to an existing FontLab Text/Metrics canvas. FontLab's
-own text layout and variable-glyph renderer produce the preview; per-glyph
-flGlyphInfo locations are updated without changing the font's global location
-or its source data.
+This preview deliberately does not modify the source font. It reads the axes of
+FontLab's current font, lets the user set axis values and save timed keyframes,
+interpolates those values, and can run a small test export through
+imageio-ffmpeg when that optional backend is installed.
 
-The video-backend button still creates synthetic test frames only. Actual
-animation export from FontLab's native canvas will be added after the native
-preview workflow has been verified in FontLab.
+The actual font compositor, multi-layer renderer and final animation export are
+not implemented in this preview yet. Those will be connected after checking the
+FontLab drawing/rendering path on both Windows and macOS.
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ from typing import Any
 
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.3.0-preview"
+APP_VERSION = "0.1.0-preview"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 1
@@ -67,11 +66,9 @@ def _font_axes(font: Any) -> list[dict[str, Any]]:
         if maximum < minimum:
             minimum, maximum = maximum, minimum
         default = min(max(default, minimum), maximum)
-        short_name = str(_read(axis, "shortName", tag) or tag).strip()
         result.append(
             {
                 "tag": tag,
-                "short": short_name,
                 "name": name,
                 "min": minimum,
                 "default": default,
@@ -194,22 +191,13 @@ class VideoVarWindow:
         self.core = qt_core
         self.gui = qt_gui
         self.font = font
-        try:
-            import fontlab as fl
-            self.package = fl.flPackage(font)
-        except Exception:
-            self.package = font
         self.font_name = str(_read(font, "fontName", "Current Font") or "Current Font")
-        self.axes = _font_axes(self.package)
+        self.axes = _font_axes(font)
         self.defaults = {axis["tag"]: axis["default"] for axis in self.axes}
         self.keyframes: list[dict[str, Any]] = []
         self.axis_boxes: dict[str, Any] = {}
         self._updating_controls = False
         self._backend_info: dict[str, Any] = {}
-        self._preview_canvas_ref: Any = None
-        self._preview_textblock: Any = None
-        self._preview_last_text = ""
-        self._preview_last_size = 0
 
         self.window = qt_gui.QDialog(None, qt_core.Qt.Window)
         self.window.setWindowTitle(f"{APP_TITLE} — FontLab 9")
@@ -226,8 +214,7 @@ class VideoVarWindow:
         root.addWidget(self.font_label)
 
         self.notice_label = qt_gui.QLabel(
-            "VideoVar uses FontLab's own text layout and variable-font renderer. "
-            "The source font and its global variation location are not changed."
+            "Preview stage: axis animation and project data. The source font is not modified."
         )
         self.notice_label.setWordWrap(True)
         root.addWidget(self.notice_label)
@@ -258,7 +245,6 @@ class VideoVarWindow:
         self.fps_spin = self._int_spin(1, 120, 30)
         self.width_spin = self._int_spin(64, 8192, 800)
         self.height_spin = self._int_spin(64, 8192, 600)
-        self.font_size_spin = self._int_spin(12, 1000, 72)
         self.time_spin = self._double_spin(0.0, 600.0, 0.0, 3)
         settings_layout.addWidget(qt_gui.QLabel("Duration (s)"), 0, 0)
         settings_layout.addWidget(self.duration_spin, 0, 1)
@@ -270,8 +256,6 @@ class VideoVarWindow:
         settings_layout.addWidget(self.height_spin, 1, 3)
         settings_layout.addWidget(qt_gui.QLabel("Time (s)"), 2, 0)
         settings_layout.addWidget(self.time_spin, 2, 1)
-        settings_layout.addWidget(qt_gui.QLabel("Text size"), 2, 2)
-        settings_layout.addWidget(self.font_size_spin, 2, 3)
         root.addWidget(settings_group)
 
         key_group = qt_gui.QGroupBox("Keyframes")
@@ -288,23 +272,9 @@ class VideoVarWindow:
         key_layout.addLayout(key_buttons)
         root.addWidget(key_group)
 
-        preview_group = qt_gui.QGroupBox("Native FontLab preview")
+        preview_group = qt_gui.QGroupBox("Interpolated values")
         preview_layout = qt_gui.QVBoxLayout(preview_group)
-        self.preview_help = qt_gui.QLabel(
-            "Open a spare Glyph Window for this font, switch it to Text (T) or Metrics (M) mode, "
-            "make it the active FontLab canvas, then connect it below. VideoVar adds a separate "
-            "native text block to that canvas; it does not replace your existing text."
-        )
-        self.preview_help.setWordWrap(True)
-        preview_layout.addWidget(self.preview_help)
-        preview_buttons = qt_gui.QHBoxLayout()
-        self.connect_preview_button = qt_gui.QPushButton("Connect active FontLab window")
-        self.disconnect_preview_button = qt_gui.QPushButton("Remove native preview")
-        self.disconnect_preview_button.setEnabled(False)
-        preview_buttons.addWidget(self.connect_preview_button)
-        preview_buttons.addWidget(self.disconnect_preview_button)
-        preview_layout.addLayout(preview_buttons)
-        self.preview_label = qt_gui.QLabel("Native preview is not connected.")
+        self.preview_label = qt_gui.QLabel("")
         self.preview_label.setWordWrap(True)
         preview_layout.addWidget(self.preview_label)
         root.addWidget(preview_group)
@@ -345,10 +315,6 @@ class VideoVarWindow:
 
         self.duration_spin.valueChanged.connect(self._duration_changed)
         self.time_spin.valueChanged.connect(self._time_changed)
-        self.font_size_spin.valueChanged.connect(lambda *args: self._on_preview_size_changed())
-        self.text_edit.textChanged.connect(lambda *args: self._on_preview_text_changed())
-        self.connect_preview_button.clicked.connect(lambda *args: self.connect_native_preview())
-        self.disconnect_preview_button.clicked.connect(lambda *args: self.disconnect_native_preview())
         self.add_key_button.clicked.connect(lambda *args: self.add_keyframe())
         self.delete_key_button.clicked.connect(lambda *args: self.delete_selected_keyframe())
         self.key_list.itemDoubleClicked.connect(lambda item: self._select_keyframe(item))
@@ -356,8 +322,7 @@ class VideoVarWindow:
         self.load_project_button.clicked.connect(lambda *args: self.load_project())
         self.refresh_font_button.clicked.connect(lambda *args: self.refresh_font())
         self.test_export_button.clicked.connect(lambda *args: self.test_video_export())
-        close_button.clicked.connect(lambda *args: self._close_window())
-        self.window.finished.connect(lambda *args: self.disconnect_native_preview())
+        close_button.clicked.connect(lambda *args: self.window.close())
 
         if self.axes:
             self.keyframes.append({"time": 0.0, "axes": dict(self.defaults)})
@@ -438,174 +403,6 @@ class VideoVarWindow:
         parts = [f"t = {time_value:.3f} s"]
         parts.extend(f"{tag} = {value:.3f}" for tag, value in values.items())
         self.preview_label.setText("\n".join(parts) if parts else "No variable axes detected.")
-        if self._preview_textblock is not None:
-            try:
-                self._apply_native_preview_location(values)
-            except Exception as error:
-                self.preview_label.setText(
-                    "Native preview update failed:\n" + str(error)
-                )
-                self.status_label.setText("Native preview update failed: " + str(error))
-
-    def _active_text_canvas(self) -> Any:
-        import fontlab as fl
-
-        workspace = fl.flWorkspace.instance()
-        canvas = workspace.getActiveCanvas()
-        if canvas is None:
-            raise RuntimeError(
-                "No active FontLab canvas. Open a spare Glyph Window in Text or Metrics mode first."
-            )
-        return workspace, canvas
-
-    def connect_native_preview(self) -> None:
-        """Attach an independent native flTextBlock to the active FontLab canvas."""
-        if self._preview_textblock is not None:
-            self.disconnect_native_preview()
-
-        try:
-            import fontlab as fl
-
-            workspace, canvas = self._active_text_canvas()
-            text_block = fl.flTextBlock.createInstance()
-            text_block.init(canvas)
-            text_block.package = self.package
-            text_block.fontSize = int(_as_float(_read(self.font_size_spin, "value", 72), 72))
-            text_block.setString(str(self.text_edit.toPlainText() or ""))
-            text_block.setShowCursor(False)
-            text_block.locked = True
-            text_block.reformat()
-
-            glyph_infos = list(text_block.getAllGlyphs() or [])
-            if not glyph_infos and str(self.text_edit.toPlainText() or "").strip():
-                text_block.removedFromCanvas()
-                raise RuntimeError(
-                    "FontLab did not create glyph occurrences for the preview text. "
-                    "Try a Glyph Window in Text or Metrics mode."
-                )
-
-            self._preview_canvas_ref = canvas
-            self._preview_textblock = text_block
-            self._preview_last_text = str(self.text_edit.toPlainText() or "")
-            self._preview_last_size = int(_as_float(_read(self.font_size_spin, "value", 72), 72))
-            self.connect_preview_button.setEnabled(False)
-            self.disconnect_preview_button.setEnabled(True)
-            self._apply_native_preview_location()
-            try:
-                canvas.refresh()
-            except Exception:
-                pass
-            self.preview_label.setText(
-                f"Connected to FontLab canvas. Native glyph occurrences: {len(glyph_infos)}."
-            )
-            self.status_label.setText(
-                "Preview is rendered by FontLab's native text engine, including its shaping and spacing."
-            )
-        except Exception as error:
-            try:
-                if "text_block" in locals() and text_block is not None:
-                    if "canvas" in locals() and canvas is not None:
-                        canvas.removeTextBlock(text_block)
-                    text_block.removedFromCanvas()
-            except Exception:
-                pass
-            self._preview_canvas_ref = None
-            self._preview_textblock = None
-            self.connect_preview_button.setEnabled(True)
-            self.disconnect_preview_button.setEnabled(False)
-            self._show_error("Could not connect native preview", error)
-
-    def _apply_native_preview_location(self, values: dict[str, float] | None = None) -> None:
-        if self._preview_textblock is None:
-            return
-
-        import fontlab as fl
-
-        text_block = self._preview_textblock
-        canvas = self._preview_canvas_ref
-        text = str(self.text_edit.toPlainText() or "")
-        size = int(_as_float(_read(self.font_size_spin, "value", 72), 72))
-
-        if text != self._preview_last_text:
-            text_block.setString(text)
-            self._preview_last_text = text
-            text_block.reformat()
-
-        if size != self._preview_last_size:
-            text_block.fontSize = size
-            self._preview_last_size = size
-            text_block.reformat()
-
-        if values is None:
-            values = self._current_axis_values()
-        location_values = {
-            axis["tag"]: _as_float(
-                values.get(axis["tag"], axis["default"]), axis["default"]
-            )
-            for axis in self.axes
-        }
-        location = fl.flLocation(location_values)
-
-        glyph_infos = list(text_block.getAllGlyphs() or [])
-        applied = 0
-        for glyph_info in glyph_infos:
-            set_location = getattr(glyph_info, "setLocation", None)
-            if not callable(set_location):
-                raise RuntimeError(
-                    "This FontLab build does not expose flGlyphInfo.setLocation()."
-                )
-            if set_location(location):
-                applied += 1
-
-        text_block.reformat()
-        if canvas is not None:
-            canvas.refresh()
-        fl.Update()
-        self.preview_label.setText(
-            f"Native FontLab preview connected · {applied}/{len(glyph_infos)} glyph locations updated."
-        )
-
-    def _on_preview_text_changed(self) -> None:
-        if self._preview_textblock is not None:
-            try:
-                self._apply_native_preview_location()
-            except Exception as error:
-                self.status_label.setText("Preview text update failed: " + str(error))
-
-    def _on_preview_size_changed(self) -> None:
-        if self._preview_textblock is not None:
-            try:
-                self._apply_native_preview_location()
-            except Exception as error:
-                self.status_label.setText("Preview size update failed: " + str(error))
-
-    def disconnect_native_preview(self) -> None:
-        """Remove only the temporary VideoVar text block; leave the font untouched."""
-        text_block, canvas = self._preview_textblock, self._preview_canvas_ref
-        self._preview_textblock = None
-        self._preview_canvas_ref = None
-        self._preview_last_text = ""
-        self._preview_last_size = 0
-        if text_block is not None:
-            try:
-                if canvas is not None:
-                    canvas.removeTextBlock(text_block)
-                text_block.removedFromCanvas()
-            except Exception as error:
-                self.status_label.setText("Native preview cleanup warning: " + str(error))
-            try:
-                if canvas is not None:
-                    canvas.refresh()
-            except Exception:
-                pass
-        if hasattr(self, "connect_preview_button"):
-            self.connect_preview_button.setEnabled(True)
-            self.disconnect_preview_button.setEnabled(False)
-            self.preview_label.setText("Native preview is not connected.")
-
-    def _close_window(self) -> None:
-        self.disconnect_native_preview()
-        self.window.close()
 
     def add_keyframe(self) -> None:
         if not self.axes:
@@ -666,7 +463,6 @@ class VideoVarWindow:
             "fps": int(_as_float(_read(self.fps_spin, "value", 30))),
             "width": int(_as_float(_read(self.width_spin, "value", 800))),
             "height": int(_as_float(_read(self.height_spin, "value", 600))),
-            "font_size": int(_as_float(_read(self.font_size_spin, "value", 72))),
             "axes": self.axes,
             "keyframes": self.keyframes,
         }
@@ -723,7 +519,6 @@ class VideoVarWindow:
                 self.fps_spin.setValue(max(1, min(120, int(data.get("fps", 30)))))
                 self.width_spin.setValue(max(64, min(8192, int(data.get("width", 800)))))
                 self.height_spin.setValue(max(64, min(8192, int(data.get("height", 600)))))
-                self.font_size_spin.setValue(max(12, min(1000, int(data.get("font_size", 72)))))
                 for tag, box in self.axis_boxes.items():
                     if tag in self.defaults:
                         box.setValue(self.defaults[tag])
@@ -764,13 +559,7 @@ class VideoVarWindow:
             new_axes = _font_axes(font)
             if not new_axes:
                 raise RuntimeError("The current font has no variable axes.")
-            self.disconnect_native_preview()
             self.font = font
-            try:
-                self.package = fl.flPackage(font)
-            except Exception:
-                self.package = font
-            new_axes = _font_axes(self.package)
             self.font_name = str(_read(font, "fontName", "Current Font") or "Current Font")
             self.axes = new_axes
             self.defaults = {axis["tag"]: axis["default"] for axis in new_axes}
