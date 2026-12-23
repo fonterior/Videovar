@@ -1,16 +1,12 @@
 # MenuTitle: VideoVar — Variable Font Animation
 # Version: 0.1.0-preview
 # SPDX-License-Identifier: MIT
-"""VideoVar for FontLab 9 — first integration prototype.
+"""VideoVar for FontLab 9 — native rendering integration probe.
 
-This preview deliberately does not modify the source font. It reads the axes of
-FontLab's current font, lets the user set axis values and save timed keyframes,
-interpolates those values, and can run a small test export through
-imageio-ffmpeg when that optional backend is installed.
-
-The actual font compositor, multi-layer renderer and final animation export are
-not implemented in this preview yet. Those will be connected after checking the
-FontLab drawing/rendering path on both Windows and macOS.
+This version keeps the source font untouched. It adds an isolated test of
+FontLab's native flCanvas + flTextBlock rendering path inside the VideoVar
+dialog. The native preview is experimental; animation layers and final video
+rendering are not implemented yet.
 """
 
 from __future__ import annotations
@@ -26,7 +22,7 @@ from typing import Any
 
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.1.0-preview"
+APP_VERSION = "0.2.0-render-probe"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 1
@@ -184,6 +180,80 @@ def _probe_video_backend() -> dict[str, Any]:
         return {"available": False, "reason": "FFmpeg probe failed", "error": str(error)}
 
 
+class NativeTextRenderer:
+    """A detached FontLab text block drawn into a VideoVar-owned QWidget."""
+
+    def __init__(self, font: Any, viewport: Any, qt_core: Any) -> None:
+        import fontlab as fl
+
+        self.core = qt_core
+        self.viewport = viewport
+        self.canvas = None
+        self.block = None
+        self._initialized = False
+
+        package = fl.flPackage(font)
+        self.canvas = fl.flCanvas.createInstance()
+        self.canvas.viewPort = viewport
+
+        self.block = fl.flTextBlock.createInstance()
+        self.block.init(self.canvas)
+        self._initialized = True
+        self.block.package = package
+        self.block.fontSize = 76
+        self.block.formatMode = 0
+        self.block.setShowCursor(False)
+        self.block.setShowNodes(False)
+        self.block.locked = True
+        self.block.setLayoutProcessing(True)
+        self.block.setKerningProcessing(True)
+        self.block.setMarksProcessing(True)
+
+    def set_text(self, text: str) -> tuple[int, int]:
+        """Replace the native text block's symbol sequence and re-layout it."""
+        if self.block is None:
+            raise RuntimeError("The native text block has been released.")
+
+        symbols = self.block.symbolList()
+        symbols.setString(str(text or ""), True)
+        self.block.reformat()
+
+        characters = int(_as_float(_read(self.block, "charsCount", 0)))
+        glyphs = int(_as_float(_read(self.block, "glyphsCount", 0)))
+        if text and characters <= 0:
+            raise RuntimeError(
+                "FontLab did not accept the text through flTextBlock.symbolList()."
+            )
+        return characters, glyphs
+
+    def paint(self, painter: Any) -> None:
+        """Draw with FontLab's own layout engine into the supplied QPainter."""
+        if self.block is None or self.canvas is None:
+            return
+        width = max(1.0, _as_float(_read(self.viewport, "width", 1)))
+        height = max(1.0, _as_float(_read(self.viewport, "height", 1)))
+        rect = self.core.QRectF(0.0, 0.0, width, height)
+        self.block.drawContent(painter, self.canvas, rect)
+
+    def close(self) -> None:
+        """Detach native objects before their QWidget viewport is destroyed."""
+        block, canvas = self.block, self.canvas
+        self.block = None
+        self.canvas = None
+        if block is not None and self._initialized:
+            try:
+                block.removedFromCanvas()
+            except Exception:
+                pass
+        self._initialized = False
+        if canvas is not None:
+            try:
+                canvas.viewPort = None
+            except Exception:
+                pass
+        self.viewport = None
+
+
 class VideoVarWindow:
     """Modeless PythonQt window. FontLab owns the QApplication and event loop."""
 
@@ -198,6 +268,8 @@ class VideoVarWindow:
         self.axis_boxes: dict[str, Any] = {}
         self._updating_controls = False
         self._backend_info: dict[str, Any] = {}
+        self._native_renderer: NativeTextRenderer | None = None
+        self._native_preview_paint_error: Exception | None = None
 
         self.window = qt_gui.QDialog(None, qt_core.Qt.Window)
         self.window.setWindowTitle(f"{APP_TITLE} — FontLab 9")
@@ -272,12 +344,53 @@ class VideoVarWindow:
         key_layout.addLayout(key_buttons)
         root.addWidget(key_group)
 
-        preview_group = qt_gui.QGroupBox("Interpolated values")
+        preview_group = qt_gui.QGroupBox("FontLab native text preview")
         preview_layout = qt_gui.QVBoxLayout(preview_group)
+        owner = self
+
+        class NativePreviewArea(qt_gui.QWidget):
+            def __init__(self, parent: Any = None) -> None:
+                qt_gui.QWidget.__init__(self, parent)
+                self.setMinimumHeight(190)
+
+            def paintEvent(self, event: Any) -> None:
+                painter = qt_gui.QPainter(self)
+                try:
+                    rect = _read(self, "rect")
+                    painter.fillRect(rect, qt_gui.QColor("#ffffff"))
+                    renderer = owner._native_renderer
+                    if renderer is None:
+                        painter.setPen(qt_gui.QColor("#777777"))
+                        painter.drawText(
+                            rect,
+                            qt_core.Qt.AlignCenter,
+                            "Run the native rendering test to preview this font.",
+                        )
+                    else:
+                        renderer.paint(painter)
+                except Exception as error:
+                    owner._native_preview_paint_error = error
+                finally:
+                    painter.end()
+
+        self.native_preview_area = NativePreviewArea(preview_group)
+        preview_layout.addWidget(self.native_preview_area)
+        self.native_preview_status = qt_gui.QLabel(
+            "Native renderer not initialized. It will use a detached canvas inside this window."
+        )
+        self.native_preview_status.setWordWrap(True)
+        preview_layout.addWidget(self.native_preview_status)
+
+        preview_buttons = qt_gui.QHBoxLayout()
+        self.test_native_preview_button = qt_gui.QPushButton("Test native renderer")
+        preview_buttons.addWidget(self.test_native_preview_button)
+        preview_buttons.addStretch(1)
+        preview_layout.addLayout(preview_buttons)
+
         self.preview_label = qt_gui.QLabel("")
         self.preview_label.setWordWrap(True)
         preview_layout.addWidget(self.preview_label)
-        root.addWidget(preview_group)
+        root.addWidget(preview_group, 1)
 
         project_buttons = qt_gui.QHBoxLayout()
         self.save_project_button = qt_gui.QPushButton("Save project…")
@@ -322,6 +435,9 @@ class VideoVarWindow:
         self.load_project_button.clicked.connect(lambda *args: self.load_project())
         self.refresh_font_button.clicked.connect(lambda *args: self.refresh_font())
         self.test_export_button.clicked.connect(lambda *args: self.test_video_export())
+        self.test_native_preview_button.clicked.connect(lambda *args: self._test_native_renderer())
+        self.text_edit.textChanged.connect(self._native_text_changed)
+        self.window.finished.connect(lambda *args: self._cleanup_native_renderer())
         close_button.clicked.connect(lambda *args: self.window.close())
 
         if self.axes:
@@ -329,6 +445,58 @@ class VideoVarWindow:
         self._render_keyframes()
         self._update_interpolated_preview()
         self._refresh_backend_status()
+
+    def _test_native_renderer(self) -> None:
+        """Initialize FontLab's native text layout in the embedded preview area."""
+        renderer = None
+        try:
+            renderer = NativeTextRenderer(
+                self.font, self.native_preview_area, self.core
+            )
+            characters, glyphs = renderer.set_text(self.text_edit.toPlainText())
+            self._native_renderer = renderer
+            renderer = None
+            self._native_preview_paint_error = None
+            self.native_preview_area.update()
+            self.native_preview_status.setText(
+                f"Native text block ready: {characters} characters, {glyphs} glyphs. "
+                "This test uses FontLab layout; variable-location overrides are not active yet."
+            )
+            self.status_label.setText("FontLab native text renderer initialized.")
+        except Exception as error:
+            if renderer is not None:
+                renderer.close()
+            self._cleanup_native_renderer()
+            self.native_preview_status.setText(
+                "Native renderer test failed: " + str(error)
+            )
+            self.native_preview_area.update()
+            self._show_error("Native text renderer test failed", error)
+
+    def _native_text_changed(self) -> None:
+        renderer = self._native_renderer
+        if renderer is None:
+            return
+        try:
+            characters, glyphs = renderer.set_text(self.text_edit.toPlainText())
+            self.native_preview_status.setText(
+                f"Native text block ready: {characters} characters, {glyphs} glyphs."
+            )
+            self.native_preview_area.update()
+        except Exception as error:
+            self.native_preview_status.setText(
+                "Native text update failed: " + str(error)
+            )
+            self._native_preview_paint_error = error
+
+    def _cleanup_native_renderer(self) -> None:
+        renderer = self._native_renderer
+        self._native_renderer = None
+        if renderer is not None:
+            try:
+                renderer.close()
+            except Exception as error:
+                self._native_preview_paint_error = error
 
     def _double_spin(self, minimum: float, maximum: float, value: float, decimals: int) -> Any:
         spin = self.gui.QDoubleSpinBox()
