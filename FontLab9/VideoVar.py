@@ -1,16 +1,17 @@
 # MenuTitle: VideoVar — Variable Font Animation
 # Version: 0.1.0-preview
 # SPDX-License-Identifier: MIT
-"""VideoVar for FontLab 9 — first integration prototype.
+"""VideoVar for FontLab 9 — native text-layout integration preview.
 
-This preview deliberately does not modify the source font. It reads the axes of
-FontLab's current font, lets the user set axis values and save timed keyframes,
-interpolates those values, and can run a small test export through
-imageio-ffmpeg when that optional backend is installed.
+The script reads the active font's axes, manages timed keyframes, and adds an
+independent flTextBlock to an existing FontLab Text/Metrics canvas. FontLab's
+own text layout and variable-glyph renderer produce the preview; per-glyph
+flGlyphInfo locations are updated without changing the font's global location
+or its source data.
 
-The actual font compositor, multi-layer renderer and final animation export are
-not implemented in this preview yet. Those will be connected after checking the
-FontLab drawing/rendering path on both Windows and macOS.
+The video-backend button still creates synthetic test frames only. Actual
+animation export from FontLab's native canvas will be added after the native
+preview workflow has been verified in FontLab.
 """
 
 from __future__ import annotations
@@ -492,7 +493,6 @@ class VideoVarWindow:
             self._apply_native_preview_location()
             try:
                 canvas.refresh()
-                workspace.setActiveCanvas(canvas)
             except Exception:
                 pass
             self.preview_label.setText(
@@ -502,6 +502,13 @@ class VideoVarWindow:
                 "Preview is rendered by FontLab's native text engine, including its shaping and spacing."
             )
         except Exception as error:
+            try:
+                if "text_block" in locals() and text_block is not None:
+                    if "canvas" in locals() and canvas is not None:
+                        canvas.removeTextBlock(text_block)
+                    text_block.removedFromCanvas()
+            except Exception:
+                pass
             self._preview_canvas_ref = None
             self._preview_textblock = None
             self.connect_preview_button.setEnabled(True)
