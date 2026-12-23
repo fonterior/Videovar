@@ -1,5 +1,5 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.3.4-fontlab9-ui
+# Version: 0.3.5-fontlab9-ui
 # SPDX-License-Identifier: MIT
 """VideoVar for FontLab 9.
 
@@ -24,7 +24,7 @@ import traceback
 from typing import Any, Callable
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.3.4-fontlab9-ui"
+APP_VERSION = "0.3.5-fontlab9-ui"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 2
@@ -543,6 +543,48 @@ class PreviewWidget:
         self.dragging = False
         self.owner.save_active_layer()
 
+    def _preview_contours(self, glyph_layer: Any) -> list[Any]:
+        """Return glyph contours with FontLab composites resolved on a private copy.
+
+        A component's source contours live in the source glyph coordinate system.
+        Reading flLayer.getContours() directly can therefore lose the component
+        placement (notably the breve in Cyrillic й). FontLab's native
+        flShape.decomposite() applies the component transform and anchor
+        attachment. Run it only on a cloned interpolated layer so neither the
+        source font nor its component references are modified.
+        """
+        render_layer = None
+        try:
+            render_layer = glyph_layer.clone()
+        except Exception:
+            render_layer = None
+
+        if render_layer is None:
+            # A clone is required before a destructive native decomposition.
+            # Do not decompose the original glyph layer as a fallback.
+            try:
+                return list(glyph_layer.getContours())
+            except Exception:
+                return []
+
+        try:
+            shapes = list(_read(render_layer, "shapes", []) or [])
+            for shape in shapes:
+                is_component = bool(_read(shape, "isComponent", False))
+                is_composite = bool(_read(shape, "isComposite", False))
+                if is_component or is_composite:
+                    decompose = getattr(shape, "decomposite", None)
+                    if callable(decompose):
+                        decompose()
+            return list(render_layer.getContours())
+        except Exception:
+            # Keep the preview usable if a particular parametric element cannot
+            # be decomposed; the original interpolated object remains untouched.
+            try:
+                return list(glyph_layer.getContours())
+            except Exception:
+                return []
+
     def _kerning_data(self, font: Any, package: Any) -> tuple[Any, dict[tuple[str, str], float]]:
         cache = getattr(self, "_kerning_cache", None)
         if cache is None:
@@ -677,7 +719,7 @@ class PreviewWidget:
             if glyph_layer is None:
                 continue
             try:
-                contours = list(glyph_layer.getContours())
+                contours = self._preview_contours(glyph_layer)
             except Exception:
                 contours = []
             if not contours:
