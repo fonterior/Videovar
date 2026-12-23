@@ -1,5 +1,5 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.3.6-fontlab9-ui
+# Version: 0.3.7-fontlab9-ui
 # SPDX-License-Identifier: MIT
 """VideoVar for FontLab 9.
 
@@ -24,7 +24,7 @@ import traceback
 from typing import Any, Callable
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.3.6-fontlab9-ui"
+APP_VERSION = "0.3.7-fontlab9-ui"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 2
@@ -543,54 +543,77 @@ class PreviewWidget:
         self.dragging = False
         self.owner.save_active_layer()
 
-    def _preview_contours(self, glyph_layer: Any) -> list[Any]:
-        """Return the complete glyph outline, including resolved components.
+    def _preview_glyph_path(self, glyph: Any, location: Any) -> Any:
+        """Build a glyph-space path from FontLab's live composite info tree.
 
-        Work on a private clone of the interpolated layer. FontLab stores
-        composite parts as component references; reading their source contours
-        individually can lose the final placement in the parent glyph.
-        compoundMakeSelectedToShapes() is the native layer-level operation that
-        resolves selected composites into ordinary shapes, preserving the
-        component transforms as FontLab renders them. No anchor positions or
-        sidebearing-based offsets are calculated by VideoVar itself.
+        flGlyphInfo resolves the glyph at the requested variation location.
+        Each flContourInfo points to its owning flShapeInfo, whose
+        compositesTransform() contains the accumulated placement of nested
+        component references. Applying that transform to the source contour
+        path produces the visible glyph geometry without decomposing or
+        rewriting any component in any master.
         """
-        render_layer = None
+        if glyph is None:
+            return None
         try:
-            render_layer = glyph_layer.clone()
-        except Exception:
-            render_layer = None
+            import fontlab as fl
+            glyph_info = fl.flGlyphInfo(glyph, self.owner.core.QTransform())
+            set_location = getattr(glyph_info, "setLocation", None)
+            if not callable(set_location) or not set_location(location):
+                return None
 
-        if render_layer is None:
-            # Never run destructive composite conversion on the source layer.
+            query = getattr(glyph_info, "getNearbyContours", None)
+            if not callable(query):
+                return None
+            contour_infos = list(query(
+                self.owner.core.QPointF(0.0, 0.0), 1.0e9, ""
+            ) or [])
+            if not contour_infos:
+                return None
+
+            result = self.owner.gui.QPainterPath()
             try:
-                return list(glyph_layer.getContours())
+                result.setFillRule(self.owner.core.Qt.WindingFill)
             except Exception:
-                return []
+                pass
 
-        try:
-            select_all = getattr(render_layer, "setAllShapesSelected", None)
-            make_shapes = getattr(render_layer, "compoundMakeSelectedToShapes", None)
-
-            if callable(select_all) and callable(make_shapes):
-                # Select components and nested composite shapes on the clone,
-                # then let FontLab resolve their complete placement.
-                select_all(True)
+            for contour_info in contour_infos:
+                contour = _read(contour_info, "contour", None)
+                shape_info = _read(contour_info, "shapeInfo", None)
+                if contour is None:
+                    continue
                 try:
-                    make_shapes(False)
-                finally:
-                    try:
-                        select_all(False)
-                    except Exception:
-                        pass
+                    contour_path = contour.path()
+                except Exception:
+                    continue
 
-            return list(render_layer.getContours())
+                # This is the accumulated component transform only. The root
+                # flGlyphInfo transform is identity, so the result stays in
+                # font units and can be laid out by VideoVar normally.
+                composite_transform = None
+                if shape_info is not None:
+                    composite_transform = _read(
+                        shape_info, "compositesTransform", None
+                    )
+                if composite_transform is not None:
+                    try:
+                        contour_path = contour_path.transformed(
+                            composite_transform
+                        )
+                    except Exception:
+                        continue
+                result.addPath(contour_path)
+
+            return None if result.isEmpty() else result
         except Exception:
-            # Preserve a usable preview if a particular layer cannot be
-            # converted. The original interpolated layer remains untouched.
-            try:
-                return list(glyph_layer.getContours())
-            except Exception:
-                return []
+            return None
+
+    def _preview_plain_contours(self, glyph_layer: Any) -> list[Any]:
+        """Fallback for simple glyphs if the canvas-info query is unavailable."""
+        try:
+            return list(glyph_layer.getContours())
+        except Exception:
+            return []
 
     def _kerning_data(self, font: Any, package: Any) -> tuple[Any, dict[tuple[str, str], float]]:
         cache = getattr(self, "_kerning_cache", None)
@@ -725,16 +748,16 @@ class PreviewWidget:
         for glyph, glyph_layer, char, advance_pos, advance in widths:
             if glyph_layer is None:
                 continue
-            try:
-                contours = self._preview_contours(glyph_layer)
-            except Exception:
-                contours = []
-            if not contours:
-                continue
-            glyph_saved = False
-            try:
-                # Fill a combined path once so counters remain holes; a pen-only
-                # drawPath produced the pale outline-only appearance.
+            # Prefer FontLab's occurrence-aware outline tree. Unlike a
+            # decomposed layer snapshot, it resolves component placement at
+            # this exact variation location for every preview refresh.
+            combined_path = self._preview_glyph_path(glyph, location)
+            if combined_path is None:
+                # Safe non-destructive fallback for ordinary, non-composite
+                # outlines on FontLab builds lacking the info-tree query.
+                contours = self._preview_plain_contours(glyph_layer)
+                if not contours:
+                    continue
                 combined_path = self.owner.gui.QPainterPath()
                 try:
                     combined_path.setFillRule(self.owner.core.Qt.WindingFill)
@@ -745,8 +768,12 @@ class PreviewWidget:
                         combined_path.addPath(contour.path())
                     except Exception:
                         continue
-                if combined_path.isEmpty():
-                    continue
+            if combined_path.isEmpty():
+                continue
+            glyph_saved = False
+            try:
+                # Fill a combined path once so counters remain holes; a pen-only
+                # drawPath produced the pale outline-only appearance.
                 painter.save()
                 glyph_saved = True
                 painter.translate(line_x + advance_pos * scale, baseline_y)
