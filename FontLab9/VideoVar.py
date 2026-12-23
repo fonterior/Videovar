@@ -1,5 +1,5 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.3.2-fontlab9-ui
+# Version: 0.3.3-fontlab9-ui
 # SPDX-License-Identifier: MIT
 """VideoVar for FontLab 9.
 
@@ -24,7 +24,7 @@ import traceback
 from typing import Any, Callable
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.3.2-fontlab9-ui"
+APP_VERSION = "0.3.3-fontlab9-ui"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 2
@@ -997,7 +997,8 @@ class VideoVarWindow:
                         item.setdefault("axis_curves", {}).setdefault(ax["tag"], [{"t":0.0,"v":ax["default"]},{"t":1.0,"v":ax["default"]}])
                 else: item["axes"] = []
                 restored.append(item)
-            if not restored: raise ValueError("В проекте нет слоёв.")            self.layers = restored; self.active_index = min(int(data.get("active_layer", 0)), len(restored)-1)
+            if not restored: raise ValueError("В проекте нет слоёв.")
+            self.layers = restored; self.active_index = min(int(data.get("active_layer", 0)), len(restored)-1)
             self.bg_color = str(data.get("background_color", "#ffffff"))
             self.bg_image_path = str(data.get("background_image", ""))
             self.bg_image = self.gui.QImage(self.bg_image_path) if self.bg_image_path and os.path.exists(self.bg_image_path) else None
