@@ -1,5 +1,5 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.1.0-preview
+# Version: 0.2.0-render-probe
 # SPDX-License-Identifier: MIT
 """VideoVar for FontLab 9 — native rendering integration probe.
 
