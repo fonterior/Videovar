@@ -369,7 +369,7 @@ class VideoVarWindow:
             self.axis_boxes[tag] = value
 
     def _current_axis_values(self) -> dict[str, float]:
-        return {tag: float(box.value()) for tag, box in self.axis_boxes.items()}
+        return {tag: _as_float(_read(box, "value", 0.0)) for tag, box in self.axis_boxes.items()}
 
     def _axis_changed(self, tag: str, value: float) -> None:
         if self._updating_controls:
@@ -397,7 +397,7 @@ class VideoVarWindow:
     def _update_interpolated_preview(self, values: dict[str, float] | None = None) -> None:
         if values is None:
             values = self._current_axis_values()
-        time_value = float(self.time_spin.value())
+        time_value = _as_float(_read(self.time_spin, "value", 0.0))
         if self.keyframes:
             values = interpolate_keyframes(self.keyframes, time_value, self.defaults)
         parts = [f"t = {time_value:.3f} s"]
@@ -407,7 +407,7 @@ class VideoVarWindow:
     def add_keyframe(self) -> None:
         if not self.axes:
             return
-        time_value = min(float(self.time_spin.value()), float(self.duration_spin.value()))
+        time_value = min(_as_float(_read(self.time_spin, "value", 0.0)), _as_float(_read(self.duration_spin, "value", 5.0)))
         values = self._current_axis_values()
         replaced = False
         for frame in self.keyframes:
@@ -459,10 +459,10 @@ class VideoVarWindow:
             "version": PROJECT_VERSION,
             "font_name": self.font_name,
             "text": self.text_edit.toPlainText(),
-            "duration": float(self.duration_spin.value()),
-            "fps": int(self.fps_spin.value()),
-            "width": int(self.width_spin.value()),
-            "height": int(self.height_spin.value()),
+            "duration": _as_float(_read(self.duration_spin, "value", 5.0)), 
+            "fps": int(_as_float(_read(self.fps_spin, "value", 30))),
+            "width": int(_as_float(_read(self.width_spin, "value", 800))),
+            "height": int(_as_float(_read(self.height_spin, "value", 600))),
             "axes": self.axes,
             "keyframes": self.keyframes,
         }
@@ -524,7 +524,7 @@ class VideoVarWindow:
                         box.setValue(self.defaults[tag])
                 loaded = []
                 for frame in data.get("keyframes", []):
-                    time_value = max(0.0, min(float(self.duration_spin.value()), _as_float(frame.get("time"))))
+                    time_value = max(0.0, min(_as_float(_read(self.duration_spin, "value", 5.0)), _as_float(frame.get("time"))))
                     values = {
                         tag: _as_float(frame.get("axes", {}).get(tag), self.defaults[tag])
                         for tag in self.defaults
@@ -539,7 +539,7 @@ class VideoVarWindow:
             finally:
                 self._updating_controls = False
             self._render_keyframes()
-            self._time_changed(float(self.time_spin.value()))
+            self._time_changed(_as_float(_read(self.time_spin, "value", 0.0)))
             if saved_axes != current_axes:
                 self.status_label.setText(
                     "Project loaded. Some saved axes do not exist in the current font and were ignored."
@@ -610,7 +610,7 @@ class VideoVarWindow:
             self._refresh_backend_status()
             return
 
-        format_id = "webm" if self.format_combo.currentIndex() == 0 else "mp4"
+        format_id = "webm" if int(_as_float(_read(self.format_combo, "currentIndex", 0))) == 0 else "mp4"
         if format_id == "webm":
             extension = ".webm"
             codec = "libvpx-vp9"
