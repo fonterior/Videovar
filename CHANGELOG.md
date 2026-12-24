@@ -2,31 +2,47 @@
 
 All notable changes to VideoVar are documented in this file.
 
-## [0.4.0] — 2026-12-24
+## [v0.4.4] — 2026-12-24 — First public GitHub release
 
 ### Русский
 
-Первая публикация нативной версии VideoVar для FontLab 9.
+Первая публичная публикация репозитория VideoVar с версиями для FontLab 8 и FontLab 9.
 
-- Интерфейс на PythonQt с предпросмотром и временной шкалой.
+В релиз входят два скрипта:
+
+- `FontLab8/VideoVarFL8.py` — сборка для FontLab 8, версия скрипта `0.4.4-fontlab8-9`.
+- `FontLab9/VideoVar.py` — сборка для FontLab 9, версия скрипта `0.4.0`.
+
+Основные возможности:
+
 - Несколько текстовых слоёв с независимыми настройками.
-- Анимация вариативных осей и параметров текста с помощью кривых ключевых кадров.
-- Выравнивание текста, направляющие, цвет фона и фоновое изображение.
+- Анимация вариативных осей шрифта с помощью кривых ключевых кадров.
+- Анимация размера, прозрачности, цвета, положения и интерлиньяжа.
+- Предпросмотр и управление временем анимации.
+- Направляющие, выравнивание текста, цвет фона и фоновое изображение.
 - Сохранение и загрузка проектов `.vvproj`.
 - Экспорт AVI с PNG, JPEG или несжатыми кадрами.
-- Переключение русского и английского интерфейса, светлая и тёмная темы.
+- Русский и английский интерфейс, светлая и тёмная темы.
 
 ### English
 
-First release of the native VideoVar version for FontLab 9.
+First public release of the VideoVar repository, including scripts for FontLab 8 and FontLab 9.
 
-- PythonQt interface with a live preview and timeline.
+This release contains two scripts:
+
+- `FontLab8/VideoVarFL8.py` — FontLab 8 build, script version `0.4.4-fontlab8-9`.
+- `FontLab9/VideoVar.py` — FontLab 9 build, script version `0.4.0`.
+
+Main features:
+
 - Multiple text layers with independent settings.
-- Keyframe animation for variable-font axes and text properties.
-- Text alignment, guides, background color and background image.
+- Variable-font axis animation using editable keyframe curves.
+- Animated text size, opacity, color, position and line spacing.
+- Animation preview and timeline controls.
+- Guides, text alignment, background color and background image.
 - Save and load `.vvproj` projects.
 - AVI export with PNG, JPEG or uncompressed frames.
-- Russian and English interface, with light and dark themes.
+- Russian and English UI, with light and dark themes.
 
 ### Known limitations / Известные ограничения
 
