@@ -7,6 +7,11 @@ VideoVar is a native FontLab 9 Python script for designing text animations with 
 
 **FontLab 9 · Python 3.11 · PythonQt · MIT License**
 
+<p align="center">
+  <img src="VideoVar.png" alt="VideoVar interface in FontLab 9" width="1000">
+</p>
+<p align="center"><em>Интерфейс VideoVar в FontLab 9 · VideoVar interface in FontLab 9</em></p>
+
 ---
 
 ## Русский
