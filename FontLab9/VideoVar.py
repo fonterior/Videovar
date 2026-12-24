@@ -1,5 +1,5 @@
 # MenuTitle: VideoVar — Variable Font Animation
-# Version: 0.4.0-fontlab9-ui
+# Version: 0.4.0
 # SPDX-License-Identifier: MIT
 """VideoVar for FontLab 9.
 
@@ -26,7 +26,7 @@ import traceback
 from typing import Any, Callable
 
 APP_TITLE = "VideoVar"
-APP_VERSION = "0.4.0-fontlab9-ui"
+APP_VERSION = "0.4.0"
 STATE_KEY = "_fonterior_videovar_window"
 PROJECT_SCHEMA = "fonterior.videovar.project"
 PROJECT_VERSION = 2
