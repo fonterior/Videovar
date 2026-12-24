@@ -1,11 +1,11 @@
 # VideoVar
 
-**Variable-font animation for FontLab 9**  
+**Variable-font animation for FontLab 8 and 9**  
 [Русский](#русский) · [English](#english)
 
-VideoVar is a native FontLab 9 Python script for designing text animations with variable fonts and exporting them as AVI video.
+VideoVar is a collection of native Python scripts for FontLab 8 and FontLab 9. It lets you design text animations with variable fonts and export them as AVI video.
 
-**FontLab 9 · Python 3.11 · PythonQt · MIT License**
+**FontLab 8 / FontLab 9 · Python · PythonQt · MIT License**
 
 <p align="center">
   <img src="VideoVar.png" alt="VideoVar interface in FontLab 9" width="1000">
@@ -16,7 +16,7 @@ VideoVar is a native FontLab 9 Python script for designing text animations with 
 
 ## Русский
 
-VideoVar позволяет анимировать текст с помощью вариативных осей шрифта и настраиваемых кривых ключевых кадров. Предпросмотр и экспорт используют контуры и интерполяцию FontLab, а отрисовка кадров выполняется средствами Qt.
+VideoVar — набор нативных Python-скриптов для FontLab 8 и FontLab 9. Программа позволяет анимировать текст с помощью вариативных осей шрифта и настраиваемых кривых ключевых кадров. Предпросмотр и экспорт используют контуры и интерполяцию FontLab, а отрисовка кадров выполняется средствами Qt.
 
 ### Возможности
 
@@ -31,28 +31,30 @@ VideoVar позволяет анимировать текст с помощью 
 
 ### Требования
 
-- FontLab 9.
+- FontLab 8 или FontLab 9.
 - Хотя бы один вариативный шрифт, открытый в FontLab.
-- Отдельная установка Python и сторонних Python-пакетов не требуется: скрипт использует встроенный Python FontLab и PythonQt.
+- Отдельная установка Python и сторонних Python-пакетов не требуется: скрипт использует встроенную среду Python и PythonQt соответствующей версии FontLab.
 
 ### Установка и запуск
 
 **Быстрый запуск**
 
-1. Скачайте файл [FontLab9/VideoVar.py](FontLab9/VideoVar.py).
-2. В FontLab 9 откройте **Window → Panels → Scripting**.
-3. Откройте `VideoVar.py` в редакторе панели и нажмите **Run**.
+1. Выберите скрипт для своей версии FontLab:
+   - [FontLab 8 — VideoVarFL8.py](FontLab8/VideoVarFL8.py)
+   - [FontLab 9 — VideoVar.py](FontLab9/VideoVar.py)
+2. В FontLab откройте панель **Scripting**.
+3. Откройте выбранный файл в редакторе панели и нажмите **Run**.
 4. Перед запуском откройте вариативный шрифт. Он будет использован для первого слоя.
 
 **Добавление в меню Script**
 
-Скопируйте `VideoVar.py` в папку `Scripts` пользовательских данных FontLab 9. После копирования обновите список команд через **Script → Refresh Scripts**. Файл появится в меню Script и его можно будет запускать оттуда.
+Скопируйте выбранный скрипт в папку `Scripts` пользовательских данных соответствующей версии FontLab. После копирования обновите список команд через **Script → Refresh Scripts**. Скрипт появится в меню Script и его можно будет запускать оттуда.
 
-Подробности о встроенной среде и способах запуска скриптов — в [руководстве FontLab 9 по Python scripting](https://help.fontlab.com/fontlab/9/articles/python-scripting/index.html).
+Подробности о встроенной среде и способах запуска скриптов — в документации FontLab. Для FontLab 9 доступно [руководство по Python scripting](https://help.fontlab.com/fontlab/9/articles/python-scripting/index.html).
 
 ### Работа с проектом
 
-1. Откройте вариативный шрифт в FontLab 9 и запустите VideoVar.
+1. Откройте вариативный шрифт в FontLab 8 или FontLab 9 и запустите соответствующий скрипт VideoVar.
 2. Настройте текст и кривые ключевых кадров. Точки кривых задают значения параметров во времени.
 3. Добавьте слои, если требуется несколько независимо настраиваемых текстовых элементов.
 4. Настройте фон, размер кадра, частоту кадров и длительность.
@@ -85,14 +87,14 @@ VideoVar предназначен для работы внутри FontLab 9 и 
 
 ### Версия и лицензия
 
-Первая публикация GitHub: **VideoVar 0.4.0**.  
+Первый GitHub-релиз: **VideoVar v0.4.4**. Скрипты сохраняют собственные номера версий: FontLab 8 — `0.4.4-fontlab8-9`, FontLab 9 — `0.4.0`.  
 Лицензия: [MIT](LICENSE). История изменений: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
 ## English
 
-VideoVar is a native FontLab 9 Python script for creating text animations driven by variable-font axes and editable keyframe curves. It uses FontLab font data and interpolation for glyph outlines, with Qt handling frame rendering.
+VideoVar is a collection of native Python scripts for FontLab 8 and FontLab 9. It creates text animations driven by variable-font axes and editable keyframe curves. The scripts use FontLab font data and interpolation for glyph outlines, with Qt handling frame rendering.
 
 ### Features
 
@@ -107,28 +109,30 @@ VideoVar is a native FontLab 9 Python script for creating text animations driven
 
 ### Requirements
 
-- FontLab 9.
+- FontLab 8 or FontLab 9.
 - At least one variable font open in FontLab.
-- No separate Python installation or third-party Python packages are required. The script runs inside FontLab's bundled Python environment and uses PythonQt.
+- No separate Python installation or third-party Python packages are required. Each script runs inside the Python environment bundled with its corresponding FontLab version and uses PythonQt.
 
 ### Installation and launch
 
 **Quick start**
 
-1. Download [FontLab9/VideoVar.py](FontLab9/VideoVar.py).
-2. In FontLab 9, open **Window → Panels → Scripting**.
-3. Open `VideoVar.py` in the panel editor and click **Run**.
+1. Choose the script for your FontLab version:
+   - [FontLab 8 — VideoVarFL8.py](FontLab8/VideoVarFL8.py)
+   - [FontLab 9 — VideoVar.py](FontLab9/VideoVar.py)
+2. Open the **Scripting** panel in FontLab.
+3. Open the selected file in the panel editor and click **Run**.
 4. Open a variable font before launching the script. It will be used for the first layer.
 
 **Add VideoVar to the Script menu**
 
-Copy `VideoVar.py` into the `Scripts` folder inside FontLab 9's user data folder. Then refresh the script list using **Script → Refresh Scripts**. VideoVar will appear in the Script menu and can be launched from there.
+Copy the selected script into the `Scripts` folder inside the user data folder for the corresponding FontLab version. Then refresh the script list using **Script → Refresh Scripts**. VideoVar will appear in the Script menu and can be launched from there.
 
-For details, see the [FontLab 9 Python scripting guide](https://help.fontlab.com/fontlab/9/articles/python-scripting/index.html).
+For details, see the FontLab scripting documentation. The [FontLab 9 Python scripting guide](https://help.fontlab.com/fontlab/9/articles/python-scripting/index.html) is available online.
 
 ### Workflow
 
-1. Open a variable font in FontLab 9 and launch VideoVar.
+1. Open a variable font in FontLab 8 or FontLab 9 and launch the matching VideoVar script.
 2. Set the text and edit the keyframe curves. Curve points define parameter values over time.
 3. Add layers when you need multiple independently controlled text elements.
 4. Set the background, frame dimensions, frame rate and duration.
@@ -161,5 +165,5 @@ VideoVar runs inside FontLab 9 and is not a standalone video editor.
 
 ### Version and license
 
-First GitHub release: **VideoVar 0.4.0**.  
+First GitHub release: **VideoVar v0.4.4**. The scripts retain their own version numbers: FontLab 8 — `0.4.4-fontlab8-9`; FontLab 9 — `0.4.0`.  
 License: [MIT](LICENSE). See [CHANGELOG.md](CHANGELOG.md) for release notes.
